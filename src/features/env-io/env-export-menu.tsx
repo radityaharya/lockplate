@@ -41,7 +41,7 @@ const FORMAT_META: Record<
     mime: 'application/json;charset=utf-8',
   },
   shell: {
-    label: 'Shell export',
+    label: 'shell export',
     ext: 'sh',
     mime: 'text/x-shellscript;charset=utf-8',
   },
@@ -109,17 +109,13 @@ export function EnvExportMenu({
   return (
     <DropdownMenu>
       <DropdownMenuTrigger className={cn(buttonVariants({ variant: 'outline', size }), 'gap-1.5')}>
-        {recentAction ? (
-          <Check className="size-3.5 text-success" />
-        ) : (
-          <Download className="size-3.5 text-fg-muted" />
-        )}
+        {recentAction ? <Check className="size-3.5" /> : <Download className="size-3.5" />}
         <span>{triggerLabel ?? 'Export'}</span>
-        <ChevronDown className="size-3 text-fg-subtle" />
+        <ChevronDown className="size-3" />
       </DropdownMenuTrigger>
 
       <DropdownMenuContent align="end" className="w-56">
-        <div className="flex items-center justify-between px-2.5 py-1.5 text-2xs text-fg-muted">
+        <div className="flex items-center justify-between px-2 py-1.5 text-2xs text-fg-muted">
           <span className="truncate font-mono text-fg">{env || 'secret'}</span>
           <span className="shrink-0 font-mono text-2xs text-fg-subtle tabular-nums">
             {keyCount} {keyCount === 1 ? 'key' : 'keys'}
@@ -130,18 +126,18 @@ export function EnvExportMenu({
         <DropdownMenuGroup>
           <DropdownMenuLabel>Copy to Clipboard</DropdownMenuLabel>
           <DropdownMenuItem onClick={() => void handleCopy('dotenv')}>
-            <Copy className="size-3.5 text-fg-muted" />
+            <Copy className="size-3.5" />
             <span className="flex-1">Copy as .env</span>
             <span className="font-mono text-2xs text-fg-subtle">KEY=val</span>
           </DropdownMenuItem>
           <DropdownMenuItem onClick={() => void handleCopy('json')}>
-            <FileJson className="size-3.5 text-info" />
+            <FileJson className="size-3.5" />
             <span className="flex-1">Copy as .json</span>
             <span className="font-mono text-2xs text-fg-subtle">{'{}'}</span>
           </DropdownMenuItem>
           <DropdownMenuItem onClick={() => void handleCopy('shell')}>
-            <Terminal className="size-3.5 text-accent" />
-            <span className="flex-1">Copy as Shell export</span>
+            <Terminal className="size-3.5" />
+            <span className="flex-1">Copy as shell export</span>
             <span className="font-mono text-2xs text-fg-subtle">sh</span>
           </DropdownMenuItem>
         </DropdownMenuGroup>
@@ -151,16 +147,16 @@ export function EnvExportMenu({
         <DropdownMenuGroup>
           <DropdownMenuLabel>Download File</DropdownMenuLabel>
           <DropdownMenuItem onClick={() => handleDownload('dotenv')}>
-            <FileCode2 className="size-3.5 text-fg-muted" />
+            <FileCode2 className="size-3.5" />
             <span className="flex-1">Download .env</span>
           </DropdownMenuItem>
           <DropdownMenuItem onClick={() => handleDownload('json')}>
-            <FileJson className="size-3.5 text-info" />
+            <FileJson className="size-3.5" />
             <span className="flex-1">Download .json</span>
           </DropdownMenuItem>
           <DropdownMenuItem onClick={() => handleDownload('shell')}>
-            <Terminal className="size-3.5 text-accent" />
-            <span className="flex-1">Download Shell export</span>
+            <Terminal className="size-3.5" />
+            <span className="flex-1">Download shell export</span>
           </DropdownMenuItem>
         </DropdownMenuGroup>
       </DropdownMenuContent>

@@ -2,19 +2,7 @@ import { useMemo, useRef, useState } from 'react'
 import { useForm } from '@tanstack/react-form'
 import { useDebouncedValue } from '@tanstack/react-pacer'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import {
-  AlertTriangle,
-  Eye,
-  EyeOff,
-  FileCode2,
-  FileJson,
-  FileUp,
-  Lock,
-  RefreshCw,
-  ShieldAlert,
-  Upload,
-  X,
-} from 'lucide-react'
+import { AlertTriangle, Eye, EyeOff, FileUp, Lock, RefreshCw, X } from 'lucide-react'
 import { toast } from 'sonner'
 import {
   AlertDialog,
@@ -25,8 +13,8 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog'
-import { Badge } from '@/components/ui/badge'
-import { Button } from '@/components/ui/button'
+import { Dot, EnvLabel, Table, TableShell, Td, Th, THead, Tr } from '@/components/layout/page'
+import { Button, buttonVariants } from '@/components/ui/button'
 import {
   Dialog,
   DialogContent,
@@ -44,7 +32,6 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select'
-import { Switch } from '@/components/ui/switch'
 import { Textarea } from '@/components/ui/textarea'
 import { useOpenBaoClient } from '@/features/auth/auth-store'
 import {
@@ -55,7 +42,7 @@ import {
 } from '@/lib/env-parser'
 import { OpenBaoError } from '@/lib/openbao/client'
 import { baoQueries, baoQueryKeys } from '@/lib/openbao/queries'
-import { cn, envToneClass, normalizeMountPath } from '@/lib/utils'
+import { cn, normalizeMountPath } from '@/lib/utils'
 
 export interface EnvImportDialogProps {
   open: boolean
@@ -79,7 +66,7 @@ type DiffFilter = 'all' | SecretImportDiffItem['status']
 
 function maskValue(value: string): string {
   if (value.length === 0) return '(empty)'
-  return '•'.repeat(Math.min(Math.max(value.length, 6), 24))
+  return '•'.repeat(12)
 }
 
 function isSupportedImportFile(fileName: string): boolean {
@@ -405,27 +392,18 @@ function EnvImportDialogBody({
     }
   }
 
-  const targetTone = targetEnv ? envToneClass(targetEnv) : null
-
   return (
     <>
       <DialogHeader>
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <div className="flex size-7 items-center justify-center rounded-lg border border-accent/35 bg-accent-soft text-accent">
-              <Upload className="size-3.5" />
-            </div>
-            <DialogTitle>Import .env / JSON Secrets</DialogTitle>
-          </div>
-          {targetEnv ? (
-            <Badge variant="secondary" className="font-mono">
-              CAS v{targetVersion}
-            </Badge>
-          ) : null}
-        </div>
-        <DialogDescription className="font-mono text-2xs">
-          {cleanMount}/{app}/{targetEnv || '<env>'} · Drop a file or paste dotenv/JSON to preview
-          exact key changes before committing.
+        <DialogTitle>Import secrets</DialogTitle>
+        <DialogDescription>
+          Into{' '}
+          <span className="font-mono text-sm text-fg">
+            {cleanMount}/{app}/{targetEnv || '<env>'}
+          </span>{' '}
+          <span className="font-mono text-2xs text-fg-subtle tabular-nums">
+            CAS v{targetVersion}
+          </span>
         </DialogDescription>
       </DialogHeader>
 
@@ -441,7 +419,7 @@ function EnvImportDialogBody({
           {/* Target Env & Mode Controls */}
           <div className="grid gap-3 sm:grid-cols-2">
             <div className="space-y-1.5">
-              <Label htmlFor="import-target-env">Target Environment</Label>
+              <Label htmlFor="import-target-env">Target environment</Label>
               <Select
                 value={targetEnv}
                 onValueChange={(val) => {
@@ -451,20 +429,20 @@ function EnvImportDialogBody({
                   form.setFieldValue('targetEnv', val)
                 }}
               >
-                <SelectTrigger id="import-target-env" className="font-mono text-xs">
-                  <SelectValue placeholder="Choose environment" />
+                <SelectTrigger id="import-target-env">
+                  <SelectValue placeholder="Choose environment">
+                    {targetEnv ? <EnvLabel env={targetEnv} /> : null}
+                  </SelectValue>
                 </SelectTrigger>
                 <SelectContent>
                   {environments.map((env) => {
-                    const tone = envToneClass(env)
                     const writable = capabilitiesByEnv
                       ? Boolean(capabilitiesByEnv[env]?.canWrite)
                       : true
                     return (
                       <SelectItem key={env} value={env} disabled={!writable}>
-                        <span className="inline-flex items-center gap-2 font-mono text-xs">
-                          <span className={cn('size-2 rounded-full', tone.dot)} />
-                          {env}
+                        <span className="inline-flex items-center gap-2">
+                          <EnvLabel env={env} />
                           {!writable ? (
                             <span className="text-2xs text-fg-subtle">(read-only)</span>
                           ) : null}
@@ -477,66 +455,66 @@ function EnvImportDialogBody({
             </div>
 
             <div className="space-y-1.5">
-              <Label>Import Mode</Label>
-              <div className="grid grid-cols-2 gap-1 rounded-lg border border-hairline bg-canvas p-1">
+              <Label>Import mode</Label>
+              <div className="inline-flex h-8 w-full items-center gap-0.5 rounded-md border border-hairline bg-surface p-0.5">
                 <button
                   type="button"
+                  aria-pressed={mode === 'merge'}
                   onClick={() => {
                     setMode('merge')
                     form.setFieldValue('mode', 'merge')
                   }}
                   className={cn(
-                    'cursor-pointer rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors',
-                    mode === 'merge'
-                      ? 'bg-surface-elevated text-fg '
-                      : 'text-fg-muted hover:text-fg',
+                    'inline-flex h-full flex-1 cursor-pointer items-center justify-center rounded-sm px-2.5 text-xs font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-accent/40',
+                    mode === 'merge' ? 'bg-surface-hover text-fg' : 'text-fg-muted hover:text-fg',
                   )}
                 >
-                  Merge (Patch)
+                  Merge
                 </button>
                 <button
                   type="button"
+                  aria-pressed={mode === 'replace'}
                   onClick={() => {
                     setMode('replace')
                     form.setFieldValue('mode', 'replace')
                   }}
                   className={cn(
-                    'cursor-pointer rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors',
-                    mode === 'replace'
-                      ? 'bg-danger/20 text-danger '
-                      : 'text-fg-muted hover:text-fg',
+                    'inline-flex h-full flex-1 cursor-pointer items-center justify-center rounded-sm px-2.5 text-xs font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-accent/40',
+                    mode === 'replace' ? 'bg-surface-hover text-fg' : 'text-fg-muted hover:text-fg',
                   )}
                 >
-                  Replace All
+                  Replace all
                 </button>
               </div>
             </div>
           </div>
 
           {!targetCanWrite && targetEnv ? (
-            <div className="flex items-center gap-2 rounded-lg border border-danger/35 bg-danger/10 px-3 py-2 text-xs text-danger">
+            <p className="flex items-center gap-2 text-sm text-danger">
               <Lock className="size-3.5 shrink-0" />
               <span>
-                Your token only has read access to <code className="font-mono">{targetEnv}</code>.
-                Choose a writable environment to import secrets.
+                Your token only has read access to{' '}
+                <EnvLabel env={targetEnv} className="text-sm text-danger" />. Choose a writable
+                environment to import secrets.
               </span>
-            </div>
+            </p>
           ) : null}
 
           {mode === 'replace' ? (
-            <div className="flex items-center gap-2 rounded-lg border border-warning/35 bg-warning/10 px-3 py-2 text-xs text-warning">
+            <p className="flex items-center gap-2 text-sm text-warning">
               <AlertTriangle className="size-3.5 shrink-0" />
               <span>
-                Replace mode overwrites all keys in <code className="font-mono">{targetEnv}</code>.
-                Keys absent from this import will be removed in the new version.
+                Replace mode overwrites all keys in{' '}
+                <span className="font-mono text-sm">{targetEnv}</span>. Keys absent from this import
+                will be removed in the new version.
               </span>
-            </div>
+            </p>
           ) : null}
 
           {casConflict ? (
-            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-danger/35 bg-danger/10 px-3.5 py-2.5 text-xs text-danger">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-sm text-danger">
               <div className="flex items-start gap-2">
-                <AlertTriangle className="mt-0.5 size-4 shrink-0" />
+                <AlertTriangle className="mt-0.5 size-3.5 shrink-0" />
                 <span>{casConflict}</span>
               </div>
               <Button
@@ -546,7 +524,7 @@ function EnvImportDialogBody({
                 onClick={() => void handleRefreshCas()}
               >
                 <RefreshCw className={cn('size-3', refreshingConflict && 'animate-spin')} />
-                Refresh Latest
+                Refresh latest
               </Button>
             </div>
           ) : null}
@@ -554,24 +532,15 @@ function EnvImportDialogBody({
           {/* Drag-and-Drop Zone + Paste Input */}
           <div className="space-y-2">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <Label htmlFor="import-raw-input">Paste .env or JSON, or Drop a File</Label>
-              <div className="flex items-center gap-1.5">
+              <Label htmlFor="import-raw-input">Paste .env or JSON, or drop a file</Label>
+              <div className="flex items-center gap-3">
                 {rawInput.trim() ? (
-                  <Badge
-                    variant={parsed.format === 'json' ? 'info' : 'default'}
-                    className="font-mono text-2xs"
-                  >
-                    {parsed.format === 'json' ? (
-                      <FileJson className="size-3" />
-                    ) : (
-                      <FileCode2 className="size-3" />
-                    )}
-                    {parsed.format.toUpperCase()} · {incomingCount}{' '}
-                    {incomingCount === 1 ? 'key' : 'keys'}
-                  </Badge>
+                  <span className="text-xs text-fg-muted tabular-nums">
+                    {parsed.format} · {incomingCount} {incomingCount === 1 ? 'key' : 'keys'}
+                  </span>
                 ) : null}
                 {loadedFileName ? (
-                  <Badge variant="secondary" className="gap-1 font-mono text-2xs">
+                  <span className="inline-flex items-center gap-1 font-mono text-xs text-fg-muted">
                     {loadedFileName}
                     <button
                       type="button"
@@ -583,9 +552,9 @@ function EnvImportDialogBody({
                       className="cursor-pointer text-fg-subtle hover:text-fg"
                       aria-label="Clear loaded file"
                     >
-                      <X className="size-2.5" />
+                      <X className="size-3" />
                     </button>
-                  </Badge>
+                  </span>
                 ) : null}
               </div>
             </div>
@@ -604,12 +573,14 @@ function EnvImportDialogBody({
               onDrop={handleDrop}
               className={cn(
                 'rounded-lg border border-dashed p-3 transition-colors',
-                isDragging ? 'border-accent bg-accent-soft/30' : 'border-hairline-strong bg-canvas',
+                isDragging
+                  ? 'border-hairline-strong bg-surface-hover'
+                  : 'border-hairline-strong bg-transparent',
               )}
             >
               <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2 text-xs text-fg-muted">
                 <span className="flex items-center gap-2">
-                  <FileUp className="size-4 text-accent" />
+                  <FileUp className="size-4 text-fg-subtle" />
                   <span>
                     Drag &amp; drop <code className="font-mono text-fg">.env</code>,{' '}
                     <code className="font-mono text-fg">.env.*</code>, or{' '}
@@ -625,15 +596,15 @@ function EnvImportDialogBody({
                     className="hidden"
                   />
                   <Button
-                    size="xs"
+                    size="sm"
                     variant="secondary"
                     onClick={() => fileInputRef.current?.click()}
                   >
-                    Browse File…
+                    Browse file…
                   </Button>
                   {rawInput ? (
                     <Button
-                      size="xs"
+                      size="sm"
                       variant="ghost"
                       onClick={() => {
                         setRawInput('')
@@ -648,14 +619,14 @@ function EnvImportDialogBody({
               </div>
 
               {loadedFileName && !showFileRaw ? (
-                <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-hairline bg-surface-elevated px-3 py-2.5 text-xs text-fg-muted">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-fg-muted">
                   <span>
                     Loaded <code className="font-mono text-fg">{loadedFileName}</code> (raw contents
                     masked by default). Inspect keys in the diff preview below.
                   </span>
-                  <Button size="xs" variant="ghost" onClick={() => setShowFileRaw(true)}>
-                    <Eye className="size-3" />
-                    Show Raw Input
+                  <Button size="sm" variant="ghost" onClick={() => setShowFileRaw(true)}>
+                    <Eye />
+                    Show raw input
                   </Button>
                 </div>
               ) : (
@@ -668,7 +639,7 @@ function EnvImportDialogBody({
                     form.setFieldValue('rawInput', e.target.value)
                   }}
                   placeholder={`# Paste .env or JSON object\nDATABASE_URL="postgres://user:pass@host:5432/app"\nSTRIPE_API_KEY=sk_live_...\n# or { "API_KEY": "secret" }`}
-                  className="min-h-[120px] font-mono text-xs"
+                  className="min-h-[120px] font-mono text-sm"
                 />
               )}
             </div>
@@ -761,10 +732,10 @@ function EnvImportDialogBody({
             </div>
           ) : null}
 
-          {/* Live Diff Preview Table */}
+          {/* Live diff preview */}
           <div className="space-y-2">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex flex-wrap items-center gap-1">
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="inline-flex h-8 max-w-full items-center gap-0.5 overflow-x-auto rounded-md border border-hairline bg-surface p-0.5">
                 {(
                   [
                     ['all', 'All'],
@@ -777,136 +748,154 @@ function EnvImportDialogBody({
                   <button
                     key={status}
                     type="button"
+                    aria-pressed={diffFilter === status}
                     onClick={() => setDiffFilter(status)}
                     className={cn(
-                      'inline-flex cursor-pointer items-center gap-1 rounded-md px-2 py-1 text-2xs font-medium transition-colors',
+                      'inline-flex h-full shrink-0 cursor-pointer items-center gap-1.5 rounded-sm px-2.5 text-xs font-medium whitespace-nowrap transition-colors outline-none focus-visible:ring-2 focus-visible:ring-accent/40',
                       diffFilter === status
-                        ? 'bg-surface-elevated text-fg '
+                        ? 'bg-surface-hover text-fg'
                         : 'text-fg-muted hover:text-fg',
                     )}
                   >
-                    <span>{label}</span>
+                    {label}
                     <span className="font-mono text-2xs text-fg-subtle tabular-nums">
                       {diffCounts[status]}
                     </span>
                   </button>
                 ))}
               </div>
-
-              <label className="flex cursor-pointer items-center gap-1.5 text-2xs text-fg-muted select-none">
-                <Switch
+              <div className="ml-auto flex shrink-0 items-center gap-2">
+                <Button
+                  variant="ghost"
                   size="sm"
-                  checked={revealed}
-                  onCheckedChange={(checked) => setRevealed(Boolean(checked))}
-                />
-                {revealed ? (
-                  <Eye className="size-3.5 text-accent" />
-                ) : (
-                  <EyeOff className="size-3.5 text-fg-subtle" />
-                )}
-                <span>Reveal values</span>
-              </label>
+                  onClick={() => setRevealed((r) => !r)}
+                  aria-pressed={revealed}
+                >
+                  {revealed ? <EyeOff /> : <Eye />}
+                  {revealed ? 'Mask' : 'Reveal'}
+                </Button>
+              </div>
             </div>
 
-            <div className="overflow-hidden rounded-lg border border-hairline bg-canvas">
-              <div className="grid grid-cols-[minmax(140px,1fr)_92px_1fr_1fr] gap-3 border-b border-hairline bg-surface-elevated px-3 py-2 text-2xs font-medium text-fg-muted">
-                <div>Key</div>
-                <div>Change</div>
-                <div>Current ({targetEnv || 'env'})</div>
-                <div>Incoming</div>
-              </div>
-
-              {!debouncedRawInput.trim() ? (
-                <div className="px-4 py-8 text-center text-xs text-fg-subtle">
-                  Paste or drop secrets above to preview the live diff against{' '}
-                  <code className="font-mono text-fg-muted">{targetEnv || 'target'}</code>.
-                </div>
-              ) : visibleDiffItems.length === 0 ? (
-                <div className="px-4 py-6 text-center text-xs text-fg-muted">
-                  No keys match the active filter.
-                </div>
-              ) : (
-                <div className="max-h-56 divide-y divide-hairline/60 overflow-y-auto">
-                  {visibleDiffItems.map((item) => (
-                    <div
-                      key={item.key}
-                      className={cn(
-                        'grid grid-cols-[minmax(140px,1fr)_92px_1fr_1fr] items-start gap-3 px-3 py-2 text-xs',
-                        item.status === 'added' && 'bg-success/8',
-                        item.status === 'changed' && 'bg-warning/8',
-                        item.status === 'removed' && 'bg-danger/8',
+            {/* Diff table (stacked rows under sm, like Compare) */}
+            <div className="hidden sm:block">
+              <div className="max-h-64 overflow-y-auto">
+                <TableShell>
+                  <Table className="table-fixed">
+                    <THead>
+                      <tr>
+                        <Th className="w-[28%]">Key</Th>
+                        <Th className="w-36">Status</Th>
+                        <Th>
+                          <EnvLabel
+                            env={targetEnv || 'env'}
+                            className="text-xs font-medium text-fg-muted"
+                          />
+                        </Th>
+                        <Th>Incoming</Th>
+                      </tr>
+                    </THead>
+                    <tbody>
+                      {!debouncedRawInput.trim() ? (
+                        <tr>
+                          <td colSpan={4} className="px-3 py-10 text-center text-sm text-fg-muted">
+                            Paste or drop secrets above to preview the live diff against{' '}
+                            <code className="font-mono text-fg">{targetEnv || 'target'}</code>.
+                          </td>
+                        </tr>
+                      ) : visibleDiffItems.length === 0 ? (
+                        <tr>
+                          <td colSpan={4} className="px-3 py-10 text-center text-sm text-fg-muted">
+                            No keys match these filters.
+                          </td>
+                        </tr>
+                      ) : (
+                        visibleDiffItems.map((item) => (
+                          <Tr key={item.key}>
+                            <Td className="truncate font-mono" title={item.key}>
+                              {item.key}
+                            </Td>
+                            <Td>
+                              <ImportStatusLabel status={item.status} />
+                            </Td>
+                            <Td
+                              className="truncate font-mono"
+                              title={revealed ? item.currentValue : undefined}
+                            >
+                              <DiffValue value={item.currentValue} revealed={revealed} />
+                            </Td>
+                            <Td
+                              className="truncate font-mono"
+                              title={revealed ? item.incomingValue : undefined}
+                            >
+                              <DiffValue value={item.incomingValue} revealed={revealed} />
+                            </Td>
+                          </Tr>
+                        ))
                       )}
-                    >
-                      <div className="truncate font-mono font-medium text-fg" title={item.key}>
+                    </tbody>
+                  </Table>
+                </TableShell>
+              </div>
+            </div>
+
+            <div className="space-y-2 sm:hidden">
+              {!debouncedRawInput.trim() ? (
+                <p className="px-1 py-6 text-sm text-fg-muted">
+                  Paste or drop secrets above to preview the live diff against{' '}
+                  <code className="font-mono text-fg">{targetEnv || 'target'}</code>.
+                </p>
+              ) : visibleDiffItems.length === 0 ? (
+                <p className="px-1 py-6 text-sm text-fg-muted">No keys match these filters.</p>
+              ) : (
+                visibleDiffItems.map((item) => (
+                  <div
+                    key={item.key}
+                    className="rounded-lg border border-hairline bg-row px-3 py-3"
+                  >
+                    <div className="flex items-center gap-2.5">
+                      <span className="min-w-0 flex-1 font-mono text-sm break-all" title={item.key}>
                         {item.key}
+                      </span>
+                      <ImportStatusLabel status={item.status} />
+                    </div>
+                    <div className="mt-2.5 grid grid-cols-2 gap-3">
+                      <div className="min-w-0">
+                        <p className="text-xs text-fg-muted">Current</p>
+                        <p
+                          className="mt-1 truncate font-mono text-sm"
+                          title={revealed ? item.currentValue : undefined}
+                        >
+                          <DiffValue value={item.currentValue} revealed={revealed} />
+                        </p>
                       </div>
-                      <div>
-                        <ImportStatusBadge status={item.status} />
-                      </div>
-                      <div className="min-w-0 font-mono text-2xs break-all whitespace-pre-wrap text-fg-muted">
-                        {item.currentValue !== undefined ? (
-                          <span
-                            className={cn(
-                              item.status === 'removed' && 'text-danger line-through',
-                              item.status === 'changed' && 'text-warning',
-                            )}
-                          >
-                            {revealed
-                              ? item.currentValue || '(empty)'
-                              : maskValue(item.currentValue)}
-                          </span>
-                        ) : (
-                          <span className="italic text-fg-subtle">—</span>
-                        )}
-                      </div>
-                      <div className="min-w-0 font-mono text-2xs break-all whitespace-pre-wrap">
-                        {item.incomingValue !== undefined ? (
-                          <span
-                            className={cn(
-                              item.status === 'added'
-                                ? 'text-success'
-                                : item.status === 'changed'
-                                  ? 'text-accent'
-                                  : 'text-fg-muted',
-                            )}
-                          >
-                            {revealed
-                              ? item.incomingValue || '(empty)'
-                              : maskValue(item.incomingValue)}
-                          </span>
-                        ) : (
-                          <span className="italic text-danger/80">removed</span>
-                        )}
+                      <div className="min-w-0">
+                        <p className="text-xs text-fg-muted">Incoming</p>
+                        <p
+                          className="mt-1 truncate font-mono text-sm"
+                          title={revealed ? item.incomingValue : undefined}
+                        >
+                          <DiffValue value={item.incomingValue} revealed={revealed} />
+                        </p>
                       </div>
                     </div>
-                  ))}
-                </div>
+                  </div>
+                ))
               )}
             </div>
           </div>
         </div>
 
-        <DialogFooter className="mt-4 justify-between">
-          <div className="flex flex-wrap items-center gap-2 text-xs text-fg-muted">
-            {targetTone ? (
-              <span
-                className={cn(
-                  'inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 font-mono text-2xs',
-                  targetTone.badge,
-                )}
-              >
-                <span className={cn('size-1.5 rounded-full', targetTone.dot)} />
-                {targetEnv}
-              </span>
-            ) : null}
+        <DialogFooter className="mt-4 flex-wrap justify-between gap-y-2">
+          <p className="flex flex-wrap items-center gap-1.5 text-sm text-fg-muted">
             <span className="tabular-nums">
-              {netMutationCount} change{netMutationCount === 1 ? '' : 's'}
-              {diffCounts.removed > 0 ? ` (${diffCounts.removed} removed)` : ''}
+              {netMutationCount} change{netMutationCount === 1 ? '' : 's'} to
             </span>
-          </div>
+            {targetEnv ? <EnvLabel env={targetEnv} /> : <span>target</span>}
+          </p>
 
-          <div className="flex items-center gap-2">
-            <Button variant="outline" size="sm" onClick={onClose}>
+          <div className="ml-auto flex shrink-0 items-center gap-2">
+            <Button variant="ghost" size="sm" onClick={onClose}>
               Cancel
             </Button>
             <form.Subscribe selector={(s) => [s.isSubmitting]}>
@@ -923,12 +912,11 @@ function EnvImportDialogBody({
                     !rawInput.trim()
                   }
                 >
-                  <Upload className="size-3.5" />
                   {isSubmitting
                     ? 'Importing…'
                     : mode === 'merge'
-                      ? `Merge ${incomingCount} Key${incomingCount === 1 ? '' : 's'}`
-                      : `Replace with ${incomingCount} Key${incomingCount === 1 ? '' : 's'}`}
+                      ? `Merge ${incomingCount} key${incomingCount === 1 ? '' : 's'}`
+                      : `Replace with ${incomingCount} key${incomingCount === 1 ? '' : 's'}`}
                 </Button>
               )}
             </form.Subscribe>
@@ -940,13 +928,12 @@ function EnvImportDialogBody({
       <AlertDialog open={prodConfirmOpen} onOpenChange={setProdConfirmOpen}>
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle className="flex items-center gap-2 text-danger">
-              <ShieldAlert className="size-4" />
-              Confirm Production Import ({mode === 'replace' ? 'Replace All' : 'Merge'})
+            <AlertDialogTitle>
+              Confirm production import ({mode === 'replace' ? 'replace all' : 'merge'})
             </AlertDialogTitle>
             <AlertDialogDescription>
               You are about to {mode === 'replace' ? 'replace all secrets' : 'merge imported keys'}{' '}
-              in <strong className="font-mono text-danger">{targetEnv}</strong> for{' '}
+              in <span className="font-mono text-fg">{targetEnv}</span> for{' '}
               <code className="font-mono text-fg">
                 {cleanMount}/{app}
               </code>
@@ -955,7 +942,7 @@ function EnvImportDialogBody({
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
-            <AlertDialogClose className="inline-flex h-8 cursor-pointer items-center justify-center rounded-md border border-hairline px-3 text-xs font-medium text-fg hover:bg-surface-elevated">
+            <AlertDialogClose className={buttonVariants({ variant: 'ghost', size: 'sm' })}>
               Cancel
             </AlertDialogClose>
             <Button
@@ -971,8 +958,7 @@ function EnvImportDialogBody({
                 }
               }}
             >
-              <Upload className="size-3.5" />
-              {isImportingProd ? 'Importing…' : `Confirm Import to ${targetEnv}`}
+              {isImportingProd ? 'Importing…' : `Confirm import to ${targetEnv}`}
             </Button>
           </AlertDialogFooter>
         </AlertDialogContent>
@@ -981,31 +967,25 @@ function EnvImportDialogBody({
   )
 }
 
-function ImportStatusBadge({ status }: { status: SecretImportDiffItem['status'] }) {
-  switch (status) {
-    case 'added':
-      return (
-        <Badge variant="success" className="text-2xs">
-          + Added
-        </Badge>
-      )
-    case 'changed':
-      return (
-        <Badge variant="warning" className="text-2xs">
-          ~ Changed
-        </Badge>
-      )
-    case 'removed':
-      return (
-        <Badge variant="danger" className="text-2xs">
-          − Removed
-        </Badge>
-      )
-    case 'unchanged':
-      return (
-        <Badge variant="outline" className="text-2xs">
-          = Same
-        </Badge>
-      )
-  }
+function DiffValue({ value, revealed }: { value: string | undefined; revealed: boolean }) {
+  if (value === undefined) return <span className="text-fg-subtle">—</span>
+  if (!revealed) return <span className="text-fg-subtle">{maskValue(value)}</span>
+  return <span>{value === '' ? '(empty)' : value}</span>
+}
+
+const STATUS_META: Record<SecretImportDiffItem['status'], { label: string; dot: string }> = {
+  added: { label: 'Added', dot: 'bg-success' },
+  changed: { label: 'Changed', dot: 'bg-warning' },
+  removed: { label: 'Removed', dot: 'bg-danger' },
+  unchanged: { label: 'Unchanged', dot: 'bg-fg-subtle' },
+}
+
+function ImportStatusLabel({ status }: { status: SecretImportDiffItem['status'] }) {
+  const meta = STATUS_META[status]
+  return (
+    <span className="inline-flex items-center gap-1.5 text-sm whitespace-nowrap">
+      <Dot className={meta.dot} />
+      {meta.label}
+    </span>
+  )
 }

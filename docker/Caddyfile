@@ -1,0 +1,25 @@
+:80 {
+  encode zstd gzip
+
+  header {
+    X-Frame-Options "DENY"
+    X-Content-Type-Options "nosniff"
+    Referrer-Policy "no-referrer"
+    Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self';"
+  }
+
+  handle /v1/* {
+    reverse_proxy {$OPENBAO_UPSTREAM:openbao:8200}
+  }
+
+  handle_path /legacy-ui/* {
+    rewrite * /ui{uri}
+    reverse_proxy {$OPENBAO_UPSTREAM:openbao:8200}
+  }
+
+  handle {
+    root * /srv/openbao-ui
+    try_files {path} /index.html
+    file_server
+  }
+}

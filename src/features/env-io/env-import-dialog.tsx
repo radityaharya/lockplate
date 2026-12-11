@@ -396,13 +396,16 @@ function EnvImportDialogBody({
     <>
       <DialogHeader>
         <DialogTitle>Import secrets</DialogTitle>
-        <DialogDescription>
+        <DialogDescription className="text-xs sm:text-sm">
           Into{' '}
-          <span className="font-mono text-sm text-fg">
+          <span className="font-mono break-all text-fg">
             {cleanMount}/{app}/{targetEnv || '<env>'}
           </span>{' '}
-          <span className="font-mono text-2xs text-fg-subtle tabular-nums">
-            CAS v{targetVersion}
+          <span className="whitespace-nowrap">
+            ·{' '}
+            <span className="font-mono text-2xs text-fg-subtle tabular-nums">
+              CAS v{targetVersion}
+            </span>
           </span>
         </DialogDescription>
       </DialogHeader>

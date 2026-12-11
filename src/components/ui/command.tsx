@@ -4,11 +4,21 @@ import { Search } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { Dialog, DialogContent } from './dialog'
 
+/** Substring match (all words must appear); prefix matches rank first. Fuzzy matching surfaces noise for key names. */
+function substringFilter(value: string, search: string, keywords?: string[]): number {
+  const hay = `${value} ${keywords?.join(' ') ?? ''}`.toLowerCase()
+  const words = search.toLowerCase().trim().split(/\s+/).filter(Boolean)
+  if (words.length === 0) return 1
+  if (!words.every((w) => hay.includes(w))) return 0
+  return hay.startsWith(words[0] ?? '') ? 1 : 0.5
+}
+
 export function Command({ className, ...props }: React.ComponentProps<typeof CommandPrimitive>) {
   return (
     <CommandPrimitive
+      filter={substringFilter}
       className={cn(
-        'flex h-full w-full flex-col overflow-hidden rounded-xl bg-surface text-fg',
+        'flex h-full w-full flex-col overflow-hidden bg-surface-elevated text-fg',
         className,
       )}
       {...props}
@@ -27,7 +37,10 @@ export function CommandDialog({
 }) {
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent showClose={false} className="max-w-xl overflow-hidden p-0">
+      <DialogContent
+        showClose={false}
+        className="top-[14vh] max-w-xl self-start overflow-hidden p-0"
+      >
         <Command>{children}</Command>
       </DialogContent>
     </Dialog>
@@ -39,11 +52,11 @@ export function CommandInput({
   ...props
 }: React.ComponentProps<typeof CommandPrimitive.Input>) {
   return (
-    <div className="flex items-center gap-2.5 border-b border-hairline px-4 py-3">
-      <Search className="size-4 shrink-0 text-fg-muted" />
+    <div className="flex h-12 items-center gap-2.5 border-b border-hairline px-4">
+      <Search className="size-4 shrink-0 text-fg-subtle" />
       <CommandPrimitive.Input
         className={cn(
-          'w-full bg-transparent text-sm text-fg placeholder:text-fg-subtle focus:outline-none',
+          'w-full bg-transparent text-base text-fg placeholder:text-fg-subtle focus:outline-none',
           className,
         )}
         {...props}
@@ -57,7 +70,10 @@ export function CommandList({
   ...props
 }: React.ComponentProps<typeof CommandPrimitive.List>) {
   return (
-    <CommandPrimitive.List className={cn('max-h-96 overflow-y-auto p-2', className)} {...props} />
+    <CommandPrimitive.List
+      className={cn('max-h-[60vh] overflow-y-auto p-1.5', className)}
+      {...props}
+    />
   )
 }
 
@@ -67,7 +83,7 @@ export function CommandEmpty({
 }: React.ComponentProps<typeof CommandPrimitive.Empty>) {
   return (
     <CommandPrimitive.Empty
-      className={cn('py-8 text-center text-xs text-fg-muted', className)}
+      className={cn('py-8 text-center text-sm text-fg-muted', className)}
       {...props}
     />
   )
@@ -80,7 +96,7 @@ export function CommandGroup({
   return (
     <CommandPrimitive.Group
       className={cn(
-        'overflow-hidden py-1 [&_[cmdk-group-heading]]:px-2.5 [&_[cmdk-group-heading]]:py-1.5 [&_[cmdk-group-heading]]:text-[10px] [&_[cmdk-group-heading]]:font-semibold [&_[cmdk-group-heading]]:tracking-wider [&_[cmdk-group-heading]]:text-fg-subtle [&_[cmdk-group-heading]]:uppercase',
+        'overflow-hidden py-1 **:[[cmdk-group-heading]]:px-2 **:[[cmdk-group-heading]]:pt-2 **:[[cmdk-group-heading]]:pb-1 **:[[cmdk-group-heading]]:text-xs **:[[cmdk-group-heading]]:font-medium **:[[cmdk-group-heading]]:text-fg-subtle',
         className,
       )}
       {...props}
@@ -95,7 +111,7 @@ export function CommandItem({
   return (
     <CommandPrimitive.Item
       className={cn(
-        'flex cursor-pointer items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-xs text-fg outline-none select-none aria-selected:bg-surface-elevated aria-selected:text-accent',
+        'flex h-9 cursor-pointer items-center justify-between gap-2 rounded-sm px-2 text-sm text-fg outline-none select-none aria-selected:bg-surface-hover [&_svg]:size-4 [&_svg]:text-fg-subtle',
         className,
       )}
       {...props}

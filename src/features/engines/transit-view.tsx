@@ -1,38 +1,34 @@
 import { useMemo, useState } from 'react'
 import { useForm } from '@tanstack/react-form'
-import { useQuery, useQueryClient } from '@tanstack/react-query'
-import {
-  AlertTriangle,
-  ArrowRight,
-  CheckCircle2,
-  FileCode2,
-  Fingerprint,
-  Hash,
-  KeyRound,
-  Lock,
-  Plus,
-  RefreshCw,
-  Search,
-  ShieldCheck,
-  Unlock,
-  XCircle,
-} from 'lucide-react'
+import { useQuery, useQueryClient, useQueries } from '@tanstack/react-query'
+import { ArrowRight, KeyRound, Plus, Search } from 'lucide-react'
 import { toast } from 'sonner'
 import { z } from 'zod'
-import { Badge } from '@/components/ui/badge'
-import { Button } from '@/components/ui/button'
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
-import { CodeBlock } from '@/components/ui/code-block'
 import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from '@/components/ui/dialog'
+  AlertDialog,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from '@/components/ui/alert-dialog'
+import { Button } from '@/components/ui/button'
+import { CodeBlock } from '@/components/ui/code-block'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
+import {
+  Page,
+  PageHeader,
+  PropertyList,
+  Section,
+  EmptyState,
+  TableShell,
+  Table,
+  THead,
+  Th,
+  Tr,
+  Td,
+} from '@/components/layout/page'
 import {
   Select,
   SelectContent,
@@ -50,7 +46,7 @@ import { baoQueries, baoQueryKeys } from '@/lib/openbao/queries'
 import type { TransitKeyInfo } from '@/lib/openbao/schemas'
 import { cn, normalizeMountPath } from '@/lib/utils'
 
-export type TransitOp = 'encrypt' | 'decrypt' | 'sign' | 'hmac'
+export type TransitOp = 'encrypt' | 'decrypt' | 'sign' | 'verify' | 'hmac' | 'rewrap'
 
 export interface TransitViewProps {
   mount: string
@@ -60,17 +56,16 @@ export interface TransitViewProps {
 }
 
 const TRANSIT_KEY_TYPES = [
-  { value: 'aes256-gcm96', label: 'aes256-gcm96', hint: 'Symmetric AEAD encryption & HMAC' },
-  { value: 'chacha20-poly1305', label: 'chacha20-poly1305', hint: 'Symmetric AEAD cipher & HMAC' },
-  { value: 'ed25519', label: 'ed25519', hint: 'Asymmetric EdDSA signing & verification' },
-  {
-    value: 'ecdsa-p256',
-    label: 'ecdsa-p256',
-    hint: 'Asymmetric NIST P-256 signing & verification',
-  },
+  { value: 'aes256-gcm96', label: 'aes256-gcm96', hint: 'Symmetric encryption and HMAC' },
+  { value: 'chacha20-poly1305', label: 'chacha20-poly1305', hint: 'Symmetric encryption and HMAC' },
+  { value: 'ed25519', label: 'ed25519', hint: 'Asymmetric signing and verification' },
+  { value: 'ecdsa-p256', label: 'ecdsa-p256', hint: 'Asymmetric P-256 signing and verification' },
 ] as const
 
+type TransitKeyType = (typeof TRANSIT_KEY_TYPES)[number]['value']
+
 const HASH_ALGORITHMS = ['sha2-256', 'sha2-384', 'sha2-512'] as const
+type HashAlgorithm = (typeof HASH_ALGORITHMS)[number]
 
 const createKeySchema = z.object({
   name: z
@@ -91,24 +86,33 @@ const decryptSchema = z.object({
     .string()
     .trim()
     .min(1, 'Ciphertext is required')
-    .refine((v) => v.startsWith('vault:v'), 'Ciphertext should begin with "vault:v…"'),
+    .refine((v) => v.startsWith('vault:v'), 'Ciphertext should begin with “vault:v…”'),
+  context: z.string(),
+})
+
+const rewrapSchema = z.object({
+  ciphertext: z
+    .string()
+    .trim()
+    .min(1, 'Ciphertext is required')
+    .refine((v) => v.startsWith('vault:v'), 'Ciphertext should begin with “vault:v…”'),
   context: z.string(),
 })
 
 const signSchema = z.object({
-  input: z.string().min(1, 'Payload to sign is required'),
-  hashAlgorithm: z.enum(['sha2-256', 'sha2-384', 'sha2-512']),
+  input: z.string().min(1, 'Message is required'),
+  hashAlgorithm: z.enum(HASH_ALGORITHMS),
 })
 
 const verifySchema = z.object({
-  input: z.string().min(1, 'Original payload is required'),
+  input: z.string().min(1, 'Message is required'),
   signature: z.string().trim().min(1, 'Signature is required'),
-  hashAlgorithm: z.enum(['sha2-256', 'sha2-384', 'sha2-512']),
+  hashAlgorithm: z.enum(HASH_ALGORITHMS),
 })
 
 const hmacSchema = z.object({
-  input: z.string().min(1, 'Input payload is required'),
-  algorithm: z.enum(['sha2-256', 'sha2-384', 'sha2-512']),
+  input: z.string().min(1, 'Input is required'),
+  algorithm: z.enum(HASH_ALGORITHMS),
 })
 
 function formatFieldError(err: unknown): string {
@@ -120,11 +124,31 @@ function formatFieldError(err: unknown): string {
 }
 
 function isTransitOp(value: unknown): value is TransitOp {
-  return value === 'encrypt' || value === 'decrypt' || value === 'sign' || value === 'hmac'
+  return (
+    value === 'encrypt' ||
+    value === 'decrypt' ||
+    value === 'sign' ||
+    value === 'verify' ||
+    value === 'hmac' ||
+    value === 'rewrap'
+  )
 }
 
-function isHashAlgorithm(value: unknown): value is (typeof HASH_ALGORITHMS)[number] {
+function isHashAlgorithm(value: unknown): value is HashAlgorithm {
   return value === 'sha2-256' || value === 'sha2-384' || value === 'sha2-512'
+}
+
+function yesNo(value: boolean): string {
+  return value ? 'Yes' : 'No'
+}
+
+function supportsList(info: TransitKeyInfo): string {
+  const parts: string[] = []
+  if (info.supports_encryption) parts.push('encryption')
+  if (info.supports_decryption) parts.push('decryption')
+  if (info.supports_signing) parts.push('signing')
+  if (info.supports_derivation) parts.push('derivation')
+  return parts.length > 0 ? parts.join(', ') : '—'
 }
 
 export function TransitView({
@@ -139,6 +163,7 @@ export function TransitView({
 
   const [keyFilter, setKeyFilter] = useState('')
   const [createOpen, setCreateOpen] = useState(false)
+  const [rotateOpen, setRotateOpen] = useState(false)
   const [rotating, setRotating] = useState(false)
   const [prefillCiphertext, setPrefillCiphertext] = useState<{
     ciphertext: string
@@ -160,10 +185,25 @@ export function TransitView({
 
   const effectiveKey = selectedKey || keys[0] || ''
 
-  const keyInfoQuery = useQuery({
-    ...baoQueries.transitKey(client, cleanMount, effectiveKey),
-    enabled: Boolean(effectiveKey),
+  // Per-key info powers both the type/version columns and the detail pane.
+  // Cache-shared with the detail queries, so selecting a row is instant.
+  const keyInfoQueries = useQueries({
+    queries: keys.map((name) => baoQueries.transitKey(client, cleanMount, name)),
   })
+  const infoByName = useMemo(() => {
+    const map = new Map<string, TransitKeyInfo>()
+    keys.forEach((name, i) => {
+      const data = keyInfoQueries[i]?.data
+      if (data) map.set(name, data)
+    })
+    return map
+  }, [keys, keyInfoQueries])
+
+  const hasKeyInfo = infoByName.size > 0
+  const keyColSpan = hasKeyInfo ? 3 : 1
+
+  const keyInfo = effectiveKey ? infoByName.get(effectiveKey) : undefined
+  const keyInfoQuery = effectiveKey ? keyInfoQueries[keys.indexOf(effectiveKey)] : undefined
 
   async function handleRotateKey() {
     if (!effectiveKey || rotating) return
@@ -171,334 +211,572 @@ export function TransitView({
     try {
       await client.rotateTransitKey(cleanMount, effectiveKey)
       await queryClient.invalidateQueries({
+        queryKey: baoQueryKeys.transitKeys(cleanMount),
+      })
+      await queryClient.invalidateQueries({
         queryKey: baoQueryKeys.transitKey(cleanMount, effectiveKey),
       })
-      toast.success(`Rotated key "${effectiveKey}" to a new version`)
+      toast.success(`Rotated key “${effectiveKey}”`)
+      setRotateOpen(false)
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : 'Failed to rotate transit key')
+      toast.error(err instanceof Error ? err.message : 'Failed to rotate key')
     } finally {
       setRotating(false)
     }
   }
 
+  function sendToDecrypt(ciphertext: string, context: string) {
+    setPrefillCiphertext({ ciphertext, context, nonce: Date.now() })
+    onSearchChange({ key: effectiveKey, op: 'decrypt' })
+  }
+
   return (
-    <div className="flex-1 overflow-y-auto">
-      <div className="mx-auto max-w-7xl space-y-6 p-6 lg:p-8">
-        {/* Header */}
-        <div className="flex flex-wrap items-end justify-between gap-4 border-b border-hairline pb-5">
-          <div>
-            <div className="mb-1.5 flex items-center gap-2">
-              <Badge variant="info">Transit Engine</Badge>
-              <Badge variant="outline" className="font-mono text-[10px]">
-                {cleanMount}/
-              </Badge>
-            </div>
-            <h1 className="text-2xl font-semibold tracking-tight text-fg">
-              Transit Cryptographic Workbench
-            </h1>
-            <p className="mt-1 text-xs text-fg-muted">
-              Encryption-as-a-service for envelope encryption, decryption, digital signatures,
-              HMACs, and seamless key rotation.
-            </p>
-          </div>
-          <Button size="sm" onClick={() => setCreateOpen(true)}>
-            <Plus className="size-3.5" />
-            Create Key
-          </Button>
+    <Page>
+      <PageHeader
+        context={`${cleanMount} /`}
+        title="Transit"
+        actions={
+          createOpen ? null : (
+            <Button variant="pill" onClick={() => setCreateOpen(true)}>
+              <Plus />
+              Create key
+            </Button>
+          )
+        }
+      />
+
+      {createOpen ? (
+        <div className="mt-6">
+          <CreateKeyForm
+            mount={cleanMount}
+            onCancel={() => setCreateOpen(false)}
+            onCreated={async (name) => {
+              await queryClient.invalidateQueries({
+                queryKey: baoQueryKeys.transitKeys(cleanMount),
+              })
+              setCreateOpen(false)
+              onSearchChange({ key: name, op: activeOp })
+            }}
+          />
         </div>
+      ) : null}
 
-        <div className="grid gap-5 lg:grid-cols-12">
-          {/* Left Rail: Keys & Key Metadata */}
-          <div className="space-y-4 lg:col-span-4">
-            <Card>
-              <CardHeader className="flex-row items-center justify-between space-y-0">
-                <div>
-                  <CardTitle className="flex items-center gap-2">
-                    <FileCode2 className="size-4 text-env-dev" />
-                    Transit Keys ({keys.length})
-                  </CardTitle>
-                  <CardDescription>{cleanMount}/keys</CardDescription>
-                </div>
-                <Button size="xs" variant="outline" onClick={() => setCreateOpen(true)}>
-                  <Plus className="size-3" />
-                  New
+      <div className="mt-8 grid items-start gap-8 lg:grid-cols-[320px_minmax(0,1fr)]">
+        {/* Keys. Custom header (not Section) so its title shares a fixed
+            32px line box with the selected-key heading — same baseline. */}
+        <div className="flex flex-col gap-3">
+          <div className="flex h-8 items-center">
+            <h2 className="text-base leading-none font-medium text-fg">Keys</h2>
+          </div>
+          {keys.length >= 8 ? (
+            <div className="relative">
+              <Search className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-fg-subtle" />
+              <Input
+                value={keyFilter}
+                onChange={(e) => setKeyFilter(e.target.value)}
+                placeholder="Filter keys"
+                aria-label="Filter keys"
+                className="pl-8"
+              />
+            </div>
+          ) : null}
+
+          {keysQuery.isPending ? (
+            <TableShell>
+              <Table>
+                <THead>
+                  <Tr>
+                    <Th>Key</Th>
+                    <Th>Type</Th>
+                    <Th className="text-right">Latest</Th>
+                  </Tr>
+                </THead>
+                <tbody>
+                  {[0, 1, 2, 3].map((i) => (
+                    <Tr key={i}>
+                      <Td>
+                        <Skeleton className="h-4 w-24" />
+                      </Td>
+                      <Td>
+                        <Skeleton className="h-4 w-20" />
+                      </Td>
+                      <Td>
+                        <Skeleton className="ml-auto h-4 w-6" />
+                      </Td>
+                    </Tr>
+                  ))}
+                </tbody>
+              </Table>
+            </TableShell>
+          ) : keysQuery.isError ? (
+            <div className="space-y-2">
+              <p className="text-sm text-danger" role="alert">
+                {keysQuery.error instanceof OpenBaoError && keysQuery.error.isPermissionDenied
+                  ? `Permission denied listing ${cleanMount}/keys. Check this token’s policies.`
+                  : keysQuery.error instanceof Error
+                    ? keysQuery.error.message
+                    : 'Failed to list transit keys'}
+              </p>
+              <Button variant="secondary" size="sm" onClick={() => void keysQuery.refetch()}>
+                Retry
+              </Button>
+            </div>
+          ) : keys.length === 0 ? (
+            <EmptyState
+              icon={<KeyRound />}
+              title="No transit keys"
+              description="Create a key to encrypt, sign, or compute HMACs with it."
+              action={
+                <Button size="sm" onClick={() => setCreateOpen(true)}>
+                  <Plus />
+                  Create key
                 </Button>
-              </CardHeader>
-              <CardContent className="space-y-3">
-                <div className="relative">
-                  <Search className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-fg-subtle" />
-                  <Input
-                    value={keyFilter}
-                    onChange={(e) => setKeyFilter(e.target.value)}
-                    placeholder="Filter keys…"
-                    className="h-8 pl-8 text-xs"
-                  />
-                </div>
-
-                {keysQuery.isLoading ? (
-                  <div className="space-y-2">
-                    <Skeleton className="h-9 rounded-lg" />
-                    <Skeleton className="h-9 rounded-lg" />
-                    <Skeleton className="h-9 rounded-lg" />
-                  </div>
-                ) : keysQuery.isError ? (
-                  <div className="rounded-lg border border-danger/35 bg-danger/10 p-3 text-xs text-danger">
-                    {keysQuery.error instanceof OpenBaoError && keysQuery.error.isPermissionDenied
-                      ? `Permission denied listing ${cleanMount}/keys.`
-                      : keysQuery.error instanceof Error
-                        ? keysQuery.error.message
-                        : 'Failed to list transit keys'}
-                  </div>
-                ) : filteredKeys.length === 0 ? (
-                  <div className="py-6 text-center text-xs text-fg-subtle">
-                    {keys.length === 0 ? 'No transit keys yet.' : 'No matching keys.'}
-                  </div>
-                ) : (
-                  <div className="max-h-72 space-y-1 overflow-y-auto pr-0.5">
-                    {filteredKeys.map((name) => {
+              }
+            />
+          ) : (
+            <TableShell>
+              <Table>
+                <THead>
+                  <Tr>
+                    <Th>Key</Th>
+                    {hasKeyInfo ? (
+                      <>
+                        <Th>Type</Th>
+                        <Th className="text-right">Latest</Th>
+                      </>
+                    ) : null}
+                  </Tr>
+                </THead>
+                <tbody>
+                  {filteredKeys.length === 0 ? (
+                    <Tr>
+                      <Td colSpan={keyColSpan} className="py-6 text-center text-sm text-fg-subtle">
+                        No keys match “{keyFilter.trim()}”
+                      </Td>
+                    </Tr>
+                  ) : (
+                    filteredKeys.map((name) => {
+                      const info = infoByName.get(name)
                       const active = name === effectiveKey
                       return (
-                        <button
+                        <Tr
                           key={name}
-                          type="button"
-                          onClick={() => onSearchChange({ key: name, op: activeOp })}
-                          className={cn(
-                            'flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg border px-3 py-2 text-left text-xs transition-colors',
-                            active
-                              ? 'border-accent/45 bg-accent-soft text-accent'
-                              : 'border-transparent bg-canvas/50 text-fg-muted hover:border-hairline hover:bg-surface-elevated hover:text-fg',
-                          )}
+                          interactive
+                          className={active ? 'bg-surface-hover' : undefined}
                         >
-                          <span className="flex min-w-0 items-center gap-2">
-                            <KeyRound className="size-3.5 shrink-0" />
-                            <span className="truncate font-mono font-medium">{name}</span>
-                          </span>
-                        </button>
+                          <Td>
+                            <button
+                              type="button"
+                              onClick={() => onSearchChange({ key: name, op: activeOp })}
+                              aria-current={active ? 'true' : undefined}
+                              className={cn(
+                                'block w-full cursor-pointer truncate text-left font-mono outline-none focus-visible:text-accent',
+                                active ? 'text-fg' : 'text-fg-muted',
+                              )}
+                            >
+                              {name}
+                            </button>
+                          </Td>
+                          {hasKeyInfo ? (
+                            <>
+                              <Td
+                                className={cn('font-mono', active ? 'text-fg' : 'text-fg-subtle')}
+                              >
+                                {info?.type ?? '—'}
+                              </Td>
+                              <Td
+                                className={cn(
+                                  'text-right font-mono tabular-nums',
+                                  active ? 'text-fg' : 'text-fg-subtle',
+                                )}
+                              >
+                                {info ? `v${info.latest_version}` : '—'}
+                              </Td>
+                            </>
+                          ) : null}
+                        </Tr>
                       )
-                    })}
-                  </div>
-                )}
-              </CardContent>
-            </Card>
+                    })
+                  )}
+                </tbody>
+              </Table>
+            </TableShell>
+          )}
+        </div>
 
-            {/* Key Details Card */}
-            {effectiveKey ? (
-              <Card>
-                <CardHeader className="flex-row items-start justify-between gap-2 space-y-0">
-                  <div className="min-w-0">
-                    <CardTitle className="truncate font-mono text-sm">{effectiveKey}</CardTitle>
-                    <CardDescription>Key parameters &amp; capabilities</CardDescription>
-                  </div>
+        {/* Selected key */}
+        <div className="min-w-0 space-y-8">
+          {!effectiveKey ? (
+            keysQuery.isPending ? null : (
+              <EmptyState
+                icon={<KeyRound />}
+                title="Select a key"
+                description="Choose a key to see its parameters and run operations with it."
+              />
+            )
+          ) : (
+            <>
+              <div className="flex flex-col gap-3">
+                <div className="flex h-8 items-center justify-between gap-4">
+                  <h2 className="min-w-0 truncate text-base leading-none font-medium text-fg">
+                    <span className="font-mono">{effectiveKey}</span>
+                  </h2>
                   <Button
-                    size="xs"
                     variant="secondary"
-                    disabled={rotating || keyInfoQuery.isLoading}
-                    onClick={() => void handleRotateKey()}
+                    className="shrink-0"
+                    disabled={!keyInfo || rotating}
+                    onClick={() => setRotateOpen(true)}
                   >
-                    <RefreshCw className={cn('size-3', rotating && 'animate-spin')} />
-                    Rotate Key
+                    Rotate key
                   </Button>
-                </CardHeader>
-                <CardContent>
-                  {keyInfoQuery.isLoading ? (
-                    <div className="space-y-2">
-                      <Skeleton className="h-5 w-32" />
-                      <Skeleton className="h-14 w-full" />
-                    </div>
-                  ) : keyInfoQuery.isError ? (
-                    <p className="text-xs text-danger">
+                </div>
+                {keyInfo ? (
+                  <PropertyList
+                    columns={2}
+                    className="sm:[&>*:last-child]:col-span-2"
+                    items={[
+                      { label: 'Type', value: keyInfo.type, mono: true },
+                      {
+                        label: 'Latest version',
+                        value: `v${keyInfo.latest_version}`,
+                        mono: true,
+                      },
+                      {
+                        label: 'Min decryption version',
+                        value: `v${keyInfo.min_decryption_version}`,
+                        mono: true,
+                      },
+                      {
+                        label: 'Min encryption version',
+                        value:
+                          keyInfo.min_encryption_version > 0
+                            ? `v${keyInfo.min_encryption_version}`
+                            : 'Any',
+                        mono: true,
+                      },
+                      { label: 'Exportable', value: yesNo(keyInfo.exportable) },
+                      { label: 'Deletion allowed', value: yesNo(keyInfo.deletion_allowed) },
+                      { label: 'Supports', value: supportsList(keyInfo) },
+                    ]}
+                  />
+                ) : keyInfoQuery?.isError ? (
+                  <div className="space-y-2">
+                    <p className="text-sm text-danger" role="alert">
                       {keyInfoQuery.error instanceof Error
                         ? keyInfoQuery.error.message
-                        : 'Unable to read key metadata'}
+                        : 'Unable to read key parameters'}
                     </p>
-                  ) : keyInfoQuery.data ? (
-                    <TransitKeyDetails info={keyInfoQuery.data} />
-                  ) : null}
-                </CardContent>
-              </Card>
-            ) : null}
-          </div>
-
-          {/* Main Workbench */}
-          <div className="lg:col-span-8">
-            {!effectiveKey ? (
-              <Card>
-                <CardContent className="flex flex-col items-center justify-center py-16 text-center">
-                  <KeyRound className="mb-2 size-7 text-fg-subtle" />
-                  <p className="text-sm font-medium text-fg">Select or create a transit key</p>
-                  <p className="mt-1 max-w-sm text-xs text-fg-muted">
-                    Choose a key from the left rail to run Encrypt, Decrypt, Sign &amp; Verify, or
-                    HMAC operations.
-                  </p>
-                  <Button size="sm" className="mt-4" onClick={() => setCreateOpen(true)}>
-                    <Plus className="size-3.5" />
-                    Create Transit Key
-                  </Button>
-                </CardContent>
-              </Card>
-            ) : (
-              <Card>
-                <CardHeader className="flex-row flex-wrap items-center justify-between gap-3 space-y-0">
-                  <div>
-                    <CardTitle className="flex items-center gap-2">
-                      <span>Crypto Operations</span>
-                      <Badge variant="outline" className="font-mono">
-                        {effectiveKey}
-                      </Badge>
-                    </CardTitle>
-                    <CardDescription>
-                      UTF-8 inputs are automatically Base64-encoded before calling OpenBao Transit.
-                    </CardDescription>
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      onClick={() => void keyInfoQuery.refetch()}
+                    >
+                      Retry
+                    </Button>
                   </div>
-                  {keyInfoQuery.data ? (
-                    <Badge variant="secondary" className="font-mono">
-                      v{keyInfoQuery.data.latest_version} · {keyInfoQuery.data.type}
-                    </Badge>
-                  ) : null}
-                </CardHeader>
-                <CardContent>
-                  <Tabs
-                    value={activeOp}
-                    onValueChange={(next) => {
-                      if (isTransitOp(next)) {
-                        onSearchChange({ key: effectiveKey, op: next })
-                      }
-                    }}
-                  >
-                    <TabsList className="grid w-full grid-cols-4">
-                      <TabsTrigger value="encrypt">
-                        <Lock className="size-3.5" />
-                        Encrypt
-                      </TabsTrigger>
-                      <TabsTrigger value="decrypt">
-                        <Unlock className="size-3.5" />
-                        Decrypt
-                      </TabsTrigger>
-                      <TabsTrigger value="sign">
-                        <Fingerprint className="size-3.5" />
-                        Sign &amp; Verify
-                      </TabsTrigger>
-                      <TabsTrigger value="hmac">
-                        <Hash className="size-3.5" />
-                        HMAC
-                      </TabsTrigger>
+                ) : (
+                  <div className="grid gap-x-8 gap-y-3 rounded-lg border border-hairline px-4 py-3.5 sm:grid-cols-2">
+                    {[0, 1, 2, 3].map((i) => (
+                      <div key={i} className="space-y-1.5">
+                        <Skeleton className="h-3 w-20" />
+                        <Skeleton className="h-4 w-28" />
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              <Section title="Operations">
+                <Tabs
+                  value={activeOp}
+                  onValueChange={(next) => {
+                    if (isTransitOp(next)) {
+                      onSearchChange({ key: effectiveKey, op: next })
+                    }
+                  }}
+                >
+                  <div className="overflow-x-auto">
+                    <TabsList>
+                      <TabsTrigger value="encrypt">Encrypt</TabsTrigger>
+                      <TabsTrigger value="decrypt">Decrypt</TabsTrigger>
+                      <TabsTrigger value="sign">Sign</TabsTrigger>
+                      <TabsTrigger value="verify">Verify</TabsTrigger>
+                      <TabsTrigger value="hmac">HMAC</TabsTrigger>
+                      <TabsTrigger value="rewrap">Rewrap</TabsTrigger>
                     </TabsList>
+                  </div>
 
-                    <TabsContent value="encrypt">
-                      <EncryptPanel
-                        key={`enc:${cleanMount}:${effectiveKey}`}
-                        mount={cleanMount}
-                        keyName={effectiveKey}
-                        keyInfo={keyInfoQuery.data}
-                        onSendToDecrypt={(ciphertext, context) => {
-                          setPrefillCiphertext({ ciphertext, context, nonce: Date.now() })
-                          onSearchChange({ key: effectiveKey, op: 'decrypt' })
-                        }}
-                      />
-                    </TabsContent>
+                  <TabsContent value="encrypt">
+                    <EncryptPanel
+                      key={`enc:${cleanMount}:${effectiveKey}`}
+                      mount={cleanMount}
+                      keyName={effectiveKey}
+                      keyInfo={keyInfo}
+                      onSendToDecrypt={sendToDecrypt}
+                    />
+                  </TabsContent>
 
-                    <TabsContent value="decrypt">
-                      <DecryptPanel
-                        key={`dec:${cleanMount}:${effectiveKey}:${prefillCiphertext?.nonce ?? 0}`}
-                        mount={cleanMount}
-                        keyName={effectiveKey}
-                        keyInfo={keyInfoQuery.data}
-                        initialCiphertext={prefillCiphertext?.ciphertext ?? ''}
-                        initialContext={prefillCiphertext?.context ?? ''}
-                      />
-                    </TabsContent>
+                  <TabsContent value="decrypt">
+                    <DecryptPanel
+                      key={`dec:${cleanMount}:${effectiveKey}:${prefillCiphertext?.nonce ?? 0}`}
+                      mount={cleanMount}
+                      keyName={effectiveKey}
+                      keyInfo={keyInfo}
+                      initialCiphertext={prefillCiphertext?.ciphertext ?? ''}
+                      initialContext={prefillCiphertext?.context ?? ''}
+                    />
+                  </TabsContent>
 
-                    <TabsContent value="sign">
-                      <SignVerifyPanel
-                        key={`sign:${cleanMount}:${effectiveKey}`}
-                        mount={cleanMount}
-                        keyName={effectiveKey}
-                        keyInfo={keyInfoQuery.data}
-                      />
-                    </TabsContent>
+                  <TabsContent value="sign">
+                    <SignPanel
+                      key={`sign:${cleanMount}:${effectiveKey}`}
+                      mount={cleanMount}
+                      keyName={effectiveKey}
+                      keyInfo={keyInfo}
+                    />
+                  </TabsContent>
 
-                    <TabsContent value="hmac">
-                      <HmacPanel
-                        key={`hmac:${cleanMount}:${effectiveKey}`}
-                        mount={cleanMount}
-                        keyName={effectiveKey}
-                      />
-                    </TabsContent>
-                  </Tabs>
-                </CardContent>
-              </Card>
-            )}
-          </div>
+                  <TabsContent value="verify">
+                    <VerifyPanel
+                      key={`ver:${cleanMount}:${effectiveKey}`}
+                      mount={cleanMount}
+                      keyName={effectiveKey}
+                      keyInfo={keyInfo}
+                    />
+                  </TabsContent>
+
+                  <TabsContent value="hmac">
+                    <HmacPanel
+                      key={`hmac:${cleanMount}:${effectiveKey}`}
+                      mount={cleanMount}
+                      keyName={effectiveKey}
+                    />
+                  </TabsContent>
+
+                  <TabsContent value="rewrap">
+                    <RewrapPanel
+                      key={`rew:${cleanMount}:${effectiveKey}`}
+                      mount={cleanMount}
+                      keyName={effectiveKey}
+                      onSendToDecrypt={sendToDecrypt}
+                    />
+                  </TabsContent>
+                </Tabs>
+              </Section>
+            </>
+          )}
         </div>
       </div>
 
-      {/* Create Key Modal */}
-      {createOpen ? (
-        <CreateTransitKeyDialog
-          mount={cleanMount}
-          onClose={() => setCreateOpen(false)}
-          onCreated={async (name) => {
-            await queryClient.invalidateQueries({ queryKey: baoQueryKeys.transitKeys(cleanMount) })
-            onSearchChange({ key: name, op: activeOp })
-            setCreateOpen(false)
-          }}
-        />
-      ) : null}
+      <AlertDialog open={rotateOpen} onOpenChange={setRotateOpen}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Rotate this key?</AlertDialogTitle>
+            <AlertDialogDescription>
+              This creates a new latest version of{' '}
+              <span className="font-mono text-fg">{effectiveKey}</span>. Ciphertext encrypted with
+              older versions stays decryptable unless the minimum decryption version is raised.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <Button variant="outline" onClick={() => setRotateOpen(false)} disabled={rotating}>
+              Cancel
+            </Button>
+            <Button onClick={() => void handleRotateKey()} disabled={rotating}>
+              {rotating ? 'Rotating…' : 'Rotate key'}
+            </Button>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+    </Page>
+  )
+}
+
+/* ------------------------------------------------------------------ forms */
+
+function FieldError({ message }: { message: string }) {
+  return <p className="text-xs text-danger">{message}</p>
+}
+
+function OpError({ message }: { message: string | null }) {
+  if (!message) return null
+  return (
+    <p className="text-sm text-danger" role="alert">
+      {message}
+    </p>
+  )
+}
+
+function UnsupportedNote({ children }: { children: React.ReactNode }) {
+  return <p className="text-sm text-warning">{children}</p>
+}
+
+function HashSelect({
+  id,
+  value,
+  onChange,
+}: {
+  id: string
+  value: HashAlgorithm
+  onChange: (value: HashAlgorithm) => void
+}) {
+  return (
+    <div className="w-44 space-y-1.5">
+      <Label htmlFor={id}>Hash algorithm</Label>
+      <Select
+        value={value}
+        onValueChange={(v) => {
+          if (isHashAlgorithm(v)) onChange(v)
+        }}
+      >
+        <SelectTrigger id={id} className="font-mono">
+          <SelectValue />
+        </SelectTrigger>
+        <SelectContent>
+          {HASH_ALGORITHMS.map((alg) => (
+            <SelectItem key={alg} value={alg} className="font-mono">
+              {alg}
+            </SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
     </div>
   )
 }
 
-function TransitKeyDetails({ info }: { info: TransitKeyInfo }) {
+function ResultBlock({
+  label,
+  value,
+  meta,
+  action,
+}: {
+  label: string
+  value: string
+  meta?: string
+  action?: React.ReactNode
+}) {
   return (
-    <div className="space-y-3">
-      <div className="grid grid-cols-2 gap-2.5">
-        <div className="rounded-lg border border-hairline bg-canvas/60 px-3 py-2">
-          <div className="text-[10px] font-medium tracking-wider text-fg-subtle uppercase">
-            Key Type
-          </div>
-          <div className="mt-0.5 font-mono text-xs font-semibold text-fg">{info.type}</div>
-        </div>
-        <div className="rounded-lg border border-hairline bg-canvas/60 px-3 py-2">
-          <div className="text-[10px] font-medium tracking-wider text-fg-subtle uppercase">
-            Latest Version
-          </div>
-          <div className="mt-0.5 font-mono text-xs font-semibold text-fg tabular-nums">
-            v{info.latest_version}
-          </div>
-        </div>
-        <div className="rounded-lg border border-hairline bg-canvas/60 px-3 py-2">
-          <div className="text-[10px] font-medium tracking-wider text-fg-subtle uppercase">
-            Min Decryption
-          </div>
-          <div className="mt-0.5 font-mono text-xs font-semibold text-fg tabular-nums">
-            v{info.min_decryption_version}
-          </div>
-        </div>
-        <div className="rounded-lg border border-hairline bg-canvas/60 px-3 py-2">
-          <div className="text-[10px] font-medium tracking-wider text-fg-subtle uppercase">
-            Min Encryption
-          </div>
-          <div className="mt-0.5 font-mono text-xs font-semibold text-fg tabular-nums">
-            {info.min_encryption_version > 0 ? `v${info.min_encryption_version}` : 'Any'}
-          </div>
-        </div>
+    <div className="space-y-2">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <p className="text-sm text-fg-muted">
+          {label}
+          {meta ? <span className="ml-2 font-mono text-xs text-fg-subtle">{meta}</span> : null}
+        </p>
+        {action}
       </div>
-
-      <div>
-        <div className="mb-1.5 text-[10px] font-semibold tracking-wider text-fg-subtle uppercase">
-          Capabilities
-        </div>
-        <div className="flex flex-wrap gap-1.5">
-          {info.supports_encryption ? <Badge variant="success">Encrypt</Badge> : null}
-          {info.supports_decryption ? <Badge variant="info">Decrypt</Badge> : null}
-          {info.supports_signing ? <Badge variant="default">Sign / Verify</Badge> : null}
-          {info.supports_derivation ? <Badge variant="secondary">Derive</Badge> : null}
-          {info.derived ? <Badge variant="warning">Derived Context</Badge> : null}
-          {info.exportable ? <Badge variant="warning">Exportable</Badge> : null}
-          <Badge variant="outline">HMAC</Badge>
-        </div>
-      </div>
+      <CodeBlock value={value} label={label.toLowerCase()} />
     </div>
+  )
+}
+
+function CreateKeyForm({
+  mount,
+  onCancel,
+  onCreated,
+}: {
+  mount: string
+  onCancel: () => void
+  onCreated: (name: string) => Promise<void>
+}) {
+  const client = useOpenBaoClient()
+  const [submitError, setSubmitError] = useState<string | null>(null)
+
+  const form = useForm({
+    defaultValues: { name: '', type: 'aes256-gcm96' as TransitKeyType },
+    validators: { onChange: createKeySchema },
+    onSubmit: async ({ value }) => {
+      setSubmitError(null)
+      const name = value.name.trim()
+      try {
+        await client.createTransitKey(mount, name, value.type)
+        toast.success(`Created key “${name}”`)
+        await onCreated(name)
+      } catch (err) {
+        setSubmitError(err instanceof Error ? err.message : 'Failed to create key')
+      }
+    },
+  })
+
+  return (
+    <section className="max-w-2xl rounded-lg border border-hairline px-4 py-4">
+      <h2 className="text-base font-medium text-fg">Create key</h2>
+      <form
+        onSubmit={(e) => {
+          e.preventDefault()
+          e.stopPropagation()
+          void form.handleSubmit()
+        }}
+        className="mt-4 space-y-4"
+      >
+        <form.Field name="name" validators={{ onChange: createKeySchema.shape.name }}>
+          {(field) => {
+            const err = field.state.meta.errors[0]
+            return (
+              <div className="space-y-1.5">
+                <Label htmlFor="transit-new-name">Name</Label>
+                <Input
+                  id="transit-new-name"
+                  value={field.state.value}
+                  onBlur={field.handleBlur}
+                  onChange={(e) => field.handleChange(e.target.value)}
+                  placeholder="payments-pii"
+                  className="font-mono"
+                  autoFocus
+                />
+                {field.state.meta.isTouched && err ? (
+                  <FieldError message={formatFieldError(err)} />
+                ) : null}
+              </div>
+            )
+          }}
+        </form.Field>
+
+        <form.Field name="type" validators={{ onChange: createKeySchema.shape.type }}>
+          {(field) => {
+            const selected = TRANSIT_KEY_TYPES.find((t) => t.value === field.state.value)
+            return (
+              <div className="space-y-1.5">
+                <Label htmlFor="transit-new-type">Type</Label>
+                <Select
+                  value={field.state.value}
+                  onValueChange={(val) => {
+                    const matched = TRANSIT_KEY_TYPES.find((t) => t.value === val)
+                    if (matched) field.handleChange(matched.value)
+                  }}
+                >
+                  <SelectTrigger id="transit-new-type" className="font-mono">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {TRANSIT_KEY_TYPES.map((t) => (
+                      <SelectItem key={t.value} value={t.value} className="font-mono">
+                        {t.label}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+                {selected ? <p className="text-xs text-fg-subtle">{selected.hint}</p> : null}
+              </div>
+            )
+          }}
+        </form.Field>
+
+        <OpError message={submitError} />
+
+        <form.Subscribe selector={(s) => [s.isSubmitting, s.canSubmit]}>
+          {([isSubmitting, canSubmit]) => (
+            <div className="flex items-center gap-2">
+              <Button type="submit" disabled={!canSubmit || isSubmitting}>
+                {isSubmitting ? 'Creating…' : 'Create key'}
+              </Button>
+              <Button type="button" variant="ghost" onClick={onCancel} disabled={isSubmitting}>
+                Cancel
+              </Button>
+            </div>
+          )}
+        </form.Subscribe>
+      </form>
+    </section>
   )
 }
 
@@ -514,58 +792,47 @@ function EncryptPanel({
   onSendToDecrypt: (ciphertext: string, context: string) => void
 }) {
   const client = useOpenBaoClient()
-  const [result, setResult] = useState<{
-    ciphertext: string
-    keyVersion?: number
-    context: string
-  } | null>(null)
+  const [result, setResult] = useState<{ ciphertext: string; keyVersion?: number } | null>(null)
   const [opError, setOpError] = useState<string | null>(null)
 
   const form = useForm({
-    defaultValues: {
-      plaintext: '',
-      context: '',
-    },
-    validators: {
-      onChange: encryptSchema,
-    },
+    defaultValues: { plaintext: '', context: '' },
+    validators: { onChange: encryptSchema },
     onSubmit: async ({ value }) => {
       setOpError(null)
       try {
-        const plaintextB64 = encodeUtf8Base64(value.plaintext)
-        const contextB64 = value.context.trim() ? encodeUtf8Base64(value.context) : undefined
-        const res = await client.transitEncrypt(mount, keyName, plaintextB64, contextB64)
-        setResult({
-          ciphertext: res.ciphertext,
-          keyVersion: res.key_version,
-          context: value.context,
-        })
-        toast.success('Plaintext encrypted')
+        const res = await client.transitEncrypt(
+          mount,
+          keyName,
+          encodeUtf8Base64(value.plaintext),
+          value.context.trim() ? encodeUtf8Base64(value.context) : undefined,
+        )
+        setResult({ ciphertext: res.ciphertext, keyVersion: res.key_version })
+        toast.success('Encrypted')
       } catch (err) {
-        const msg = err instanceof Error ? err.message : 'Encryption failed'
-        setOpError(msg)
-        toast.error(msg)
+        setOpError(err instanceof Error ? err.message : 'Encryption failed')
       }
     },
   })
 
+  const unsupported =
+    keyInfo && keyInfo.name === keyName && !keyInfo.supports_encryption ? keyInfo : null
+  const [submittedContext, setSubmittedContext] = useState('')
+
   return (
-    <div className="space-y-4 pt-2">
-      {keyInfo && !keyInfo.supports_encryption ? (
-        <div className="flex items-start gap-2 rounded-xl border border-warning/35 bg-warning/10 px-3.5 py-2.5 text-xs text-warning">
-          <AlertTriangle className="mt-0.5 size-4 shrink-0" />
-          <span>
-            Key <code className="font-mono">{keyName}</code> ({keyInfo.type}) does not support
-            encryption. Select a symmetric key (e.g. <code className="font-mono">aes256-gcm96</code>
-            ) or use the Sign &amp; Verify tab.
-          </span>
-        </div>
+    <div className="space-y-4">
+      {unsupported ? (
+        <UnsupportedNote>
+          Key <span className="font-mono">{keyName}</span> ({unsupported.type}) does not support
+          encryption. Use a symmetric key, or the Sign tab for asymmetric keys.
+        </UnsupportedNote>
       ) : null}
 
       <form
         onSubmit={(e) => {
           e.preventDefault()
           e.stopPropagation()
+          setSubmittedContext(form.state.values.context)
           void form.handleSubmit()
         }}
         className="space-y-4"
@@ -575,18 +842,17 @@ function EncryptPanel({
             const err = field.state.meta.errors[0]
             return (
               <div className="space-y-1.5">
-                <Label htmlFor="transit-plaintext">Plaintext (UTF-8)</Label>
+                <Label htmlFor="transit-plaintext">Plaintext</Label>
                 <Textarea
                   id="transit-plaintext"
                   rows={4}
                   value={field.state.value}
                   onBlur={field.handleBlur}
                   onChange={(e) => field.handleChange(e.target.value)}
-                  placeholder="Enter sensitive UTF-8 payload to encrypt…"
-                  className="font-mono text-xs"
+                  placeholder="Text to encrypt"
                 />
                 {field.state.meta.isTouched && err ? (
-                  <p className="text-[11px] text-danger">{formatFieldError(err)}</p>
+                  <FieldError message={formatFieldError(err)} />
                 ) : null}
               </div>
             )
@@ -596,62 +862,51 @@ function EncryptPanel({
         <form.Field name="context">
           {(field) => (
             <div className="space-y-1.5">
-              <Label htmlFor="transit-enc-ctx">
-                Derivation Context{' '}
+              <Label htmlFor="transit-enc-context">
+                Derivation context{' '}
                 <span className="text-fg-subtle">
-                  ({keyInfo?.derived ? 'required for derived key' : 'optional'})
+                  {keyInfo?.derived ? '(required for this key)' : '(optional)'}
                 </span>
               </Label>
               <Input
-                id="transit-enc-ctx"
+                id="transit-enc-context"
                 value={field.state.value}
                 onBlur={field.handleBlur}
                 onChange={(e) => field.handleChange(e.target.value)}
                 placeholder="tenant-42"
-                className="font-mono text-xs"
+                className="font-mono"
               />
             </div>
           )}
         </form.Field>
 
-        {opError ? (
-          <div className="rounded-lg border border-danger/35 bg-danger/10 px-3 py-2 text-xs text-danger">
-            {opError}
-          </div>
-        ) : null}
+        <OpError message={opError} />
 
         <form.Subscribe selector={(s) => [s.isSubmitting, s.canSubmit]}>
           {([isSubmitting, canSubmit]) => (
             <Button type="submit" disabled={!canSubmit || isSubmitting}>
-              <Lock className="size-3.5" />
-              {isSubmitting ? 'Encrypting…' : 'Encrypt Payload'}
+              {isSubmitting ? 'Encrypting…' : 'Encrypt payload'}
             </Button>
           )}
         </form.Subscribe>
       </form>
 
       {result ? (
-        <div className="space-y-2.5 pt-2">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <Badge variant="success">Encrypted</Badge>
-              {result.keyVersion !== undefined ? (
-                <Badge variant="outline" className="font-mono">
-                  key v{result.keyVersion}
-                </Badge>
-              ) : null}
-            </div>
+        <ResultBlock
+          label="Ciphertext"
+          value={result.ciphertext}
+          meta={result.keyVersion !== undefined ? `key v${result.keyVersion}` : undefined}
+          action={
             <Button
-              size="xs"
-              variant="outline"
-              onClick={() => onSendToDecrypt(result.ciphertext, result.context)}
+              size="sm"
+              variant="secondary"
+              onClick={() => onSendToDecrypt(result.ciphertext, submittedContext)}
             >
-              Send to Decrypt
-              <ArrowRight className="size-3" />
+              Send to decrypt
+              <ArrowRight />
             </Button>
-          </div>
-          <CodeBlock value={result.ciphertext} label="ciphertext" />
-        </div>
+          }
+        />
       ) : null}
     </div>
   )
@@ -676,24 +931,21 @@ function DecryptPanel({
   const [opError, setOpError] = useState<string | null>(null)
 
   const form = useForm({
-    defaultValues: {
-      ciphertext: initialCiphertext,
-      context: initialContext,
-    },
-    validators: {
-      onChange: decryptSchema,
-    },
+    defaultValues: { ciphertext: initialCiphertext, context: initialContext },
+    validators: { onChange: decryptSchema },
     onSubmit: async ({ value }) => {
       setOpError(null)
       try {
-        const contextB64 = value.context.trim() ? encodeUtf8Base64(value.context) : undefined
-        const res = await client.transitDecrypt(mount, keyName, value.ciphertext.trim(), contextB64)
+        const res = await client.transitDecrypt(
+          mount,
+          keyName,
+          value.ciphertext.trim(),
+          value.context.trim() ? encodeUtf8Base64(value.context) : undefined,
+        )
         setRawBase64Result(res.plaintext)
-        toast.success('Ciphertext decrypted')
+        toast.success('Decrypted')
       } catch (err) {
-        const msg = err instanceof Error ? err.message : 'Decryption failed'
-        setOpError(msg)
-        toast.error(msg)
+        setOpError(err instanceof Error ? err.message : 'Decryption failed')
       }
     },
   })
@@ -708,16 +960,16 @@ function DecryptPanel({
     }
   }, [rawBase64Result, showRawBase64])
 
+  const unsupported =
+    keyInfo && keyInfo.name === keyName && !keyInfo.supports_decryption ? keyInfo : null
+
   return (
-    <div className="space-y-4 pt-2">
-      {keyInfo && !keyInfo.supports_decryption ? (
-        <div className="flex items-start gap-2 rounded-xl border border-warning/35 bg-warning/10 px-3.5 py-2.5 text-xs text-warning">
-          <AlertTriangle className="mt-0.5 size-4 shrink-0" />
-          <span>
-            Key <code className="font-mono">{keyName}</code> ({keyInfo.type}) does not support
-            decryption.
-          </span>
-        </div>
+    <div className="space-y-4">
+      {unsupported ? (
+        <UnsupportedNote>
+          Key <span className="font-mono">{keyName}</span> ({unsupported.type}) does not support
+          decryption.
+        </UnsupportedNote>
       ) : null}
 
       <form
@@ -740,11 +992,11 @@ function DecryptPanel({
                   value={field.state.value}
                   onBlur={field.handleBlur}
                   onChange={(e) => field.handleChange(e.target.value)}
-                  placeholder="vault:v1:8SDd3WHDOjf7uh69..."
-                  className="font-mono text-xs"
+                  placeholder="vault:v1:…"
+                  className="font-mono"
                 />
                 {field.state.meta.isTouched && err ? (
-                  <p className="text-[11px] text-danger">{formatFieldError(err)}</p>
+                  <FieldError message={formatFieldError(err)} />
                 ) : null}
               </div>
             )
@@ -754,47 +1006,45 @@ function DecryptPanel({
         <form.Field name="context">
           {(field) => (
             <div className="space-y-1.5">
-              <Label htmlFor="transit-dec-ctx">
-                Derivation Context <span className="text-fg-subtle">(optional)</span>
+              <Label htmlFor="transit-dec-context">
+                Derivation context <span className="text-fg-subtle">(optional)</span>
               </Label>
               <Input
-                id="transit-dec-ctx"
+                id="transit-dec-context"
                 value={field.state.value}
                 onBlur={field.handleBlur}
                 onChange={(e) => field.handleChange(e.target.value)}
                 placeholder="tenant-42"
-                className="font-mono text-xs"
+                className="font-mono"
               />
             </div>
           )}
         </form.Field>
 
-        {opError ? (
-          <div className="rounded-lg border border-danger/35 bg-danger/10 px-3 py-2 text-xs text-danger">
-            {opError}
-          </div>
-        ) : null}
+        <OpError message={opError} />
 
         <form.Subscribe selector={(s) => [s.isSubmitting, s.canSubmit]}>
           {([isSubmitting, canSubmit]) => (
             <Button type="submit" disabled={!canSubmit || isSubmitting}>
-              <Unlock className="size-3.5" />
-              {isSubmitting ? 'Decrypting…' : 'Decrypt Ciphertext'}
+              {isSubmitting ? 'Decrypting…' : 'Decrypt ciphertext'}
             </Button>
           )}
         </form.Subscribe>
       </form>
 
       {decodedOutput ? (
-        <div className="space-y-2.5 pt-2">
+        <div className="space-y-2">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <Badge variant="success">Decrypted</Badge>
+            <p className="text-sm text-fg-muted">
+              Plaintext
+              <span className="ml-2 font-mono text-xs text-fg-subtle">
+                {showRawBase64 || decodedOutput.decodeFailed ? 'base64' : 'utf-8'}
+              </span>
+            </p>
             <div className="flex items-center gap-2">
-              <Label htmlFor="raw-b64-toggle" className="cursor-pointer text-[11px]">
-                Raw Base64
-              </Label>
+              <Label htmlFor="transit-raw-base64">Raw base64</Label>
               <Switch
-                id="raw-b64-toggle"
+                id="transit-raw-base64"
                 size="sm"
                 checked={showRawBase64}
                 onCheckedChange={(checked) => setShowRawBase64(Boolean(checked))}
@@ -802,25 +1052,16 @@ function DecryptPanel({
             </div>
           </div>
           {decodedOutput.decodeFailed ? (
-            <p className="text-[11px] text-warning">
-              Payload is not valid UTF-8; displaying raw Base64.
-            </p>
+            <p className="text-sm text-warning">Payload is not valid UTF-8, showing raw base64.</p>
           ) : null}
-          <CodeBlock
-            value={decodedOutput.text}
-            label={
-              showRawBase64 || decodedOutput.decodeFailed
-                ? 'plaintext (base64)'
-                : 'plaintext (utf-8)'
-            }
-          />
+          <CodeBlock value={decodedOutput.text} label="plaintext" />
         </div>
       ) : null}
     </div>
   )
 }
 
-function SignVerifyPanel({
+function SignPanel({
   mount,
   keyName,
   keyInfo,
@@ -830,390 +1071,269 @@ function SignVerifyPanel({
   keyInfo?: TransitKeyInfo
 }) {
   const client = useOpenBaoClient()
-  const [signedResult, setSignedResult] = useState<{
-    signature: string
-    keyVersion?: number
-    input: string
-    hashAlgorithm: (typeof HASH_ALGORITHMS)[number]
-  } | null>(null)
-  const [signError, setSignError] = useState<string | null>(null)
-  const [verifyOutcome, setVerifyOutcome] = useState<boolean | null>(null)
-  const [verifyError, setVerifyError] = useState<string | null>(null)
+  const [result, setResult] = useState<{ signature: string; keyVersion?: number } | null>(null)
+  const [opError, setOpError] = useState<string | null>(null)
 
-  const signForm = useForm({
-    defaultValues: {
-      input: '',
-      hashAlgorithm: 'sha2-256' as (typeof HASH_ALGORITHMS)[number],
-    },
-    validators: {
-      onChange: signSchema,
-    },
+  const form = useForm({
+    defaultValues: { input: '', hashAlgorithm: 'sha2-256' as HashAlgorithm },
+    validators: { onChange: signSchema },
     onSubmit: async ({ value }) => {
-      setSignError(null)
+      setOpError(null)
       try {
-        const inputB64 = encodeUtf8Base64(value.input)
-        const res = await client.transitSign(mount, keyName, inputB64, value.hashAlgorithm)
-        setSignedResult({
-          signature: res.signature,
-          keyVersion: res.key_version,
-          input: value.input,
-          hashAlgorithm: value.hashAlgorithm,
-        })
-        toast.success('Signature generated')
+        const res = await client.transitSign(
+          mount,
+          keyName,
+          encodeUtf8Base64(value.input),
+          value.hashAlgorithm,
+        )
+        setResult({ signature: res.signature, keyVersion: res.key_version })
+        toast.success('Signed')
       } catch (err) {
-        const msg = err instanceof Error ? err.message : 'Signing failed'
-        setSignError(msg)
-        toast.error(msg)
+        setOpError(err instanceof Error ? err.message : 'Signing failed')
       }
     },
   })
 
-  const verifyForm = useForm({
+  const unsupported =
+    keyInfo && keyInfo.name === keyName && !keyInfo.supports_signing ? keyInfo : null
+
+  return (
+    <div className="space-y-4">
+      {unsupported ? (
+        <UnsupportedNote>
+          Key <span className="font-mono">{keyName}</span> ({unsupported.type}) does not support
+          signing. Use an <span className="font-mono">ed25519</span> or{' '}
+          <span className="font-mono">ecdsa-p256</span> key.
+        </UnsupportedNote>
+      ) : null}
+
+      <form
+        onSubmit={(e) => {
+          e.preventDefault()
+          e.stopPropagation()
+          void form.handleSubmit()
+        }}
+        className="space-y-4"
+      >
+        <form.Field name="input" validators={{ onChange: signSchema.shape.input }}>
+          {(field) => {
+            const err = field.state.meta.errors[0]
+            return (
+              <div className="space-y-1.5">
+                <Label htmlFor="transit-sign-input">Message</Label>
+                <Textarea
+                  id="transit-sign-input"
+                  rows={4}
+                  value={field.state.value}
+                  onBlur={field.handleBlur}
+                  onChange={(e) => field.handleChange(e.target.value)}
+                  placeholder="Message to sign"
+                />
+                {field.state.meta.isTouched && err ? (
+                  <FieldError message={formatFieldError(err)} />
+                ) : null}
+              </div>
+            )
+          }}
+        </form.Field>
+
+        <div className="flex flex-wrap items-end justify-between gap-3">
+          <form.Field name="hashAlgorithm">
+            {(field) => (
+              <HashSelect
+                id="transit-sign-hash"
+                value={field.state.value}
+                onChange={field.handleChange}
+              />
+            )}
+          </form.Field>
+
+          <form.Subscribe selector={(s) => [s.isSubmitting, s.canSubmit]}>
+            {([isSubmitting, canSubmit]) => (
+              <Button type="submit" disabled={!canSubmit || isSubmitting}>
+                {isSubmitting ? 'Signing…' : 'Sign message'}
+              </Button>
+            )}
+          </form.Subscribe>
+        </div>
+      </form>
+
+      <OpError message={opError} />
+
+      {result ? (
+        <ResultBlock
+          label="Signature"
+          value={result.signature}
+          meta={result.keyVersion !== undefined ? `key v${result.keyVersion}` : undefined}
+        />
+      ) : null}
+    </div>
+  )
+}
+
+function VerifyPanel({
+  mount,
+  keyName,
+  keyInfo,
+}: {
+  mount: string
+  keyName: string
+  keyInfo?: TransitKeyInfo
+}) {
+  const client = useOpenBaoClient()
+  const [outcome, setOutcome] = useState<boolean | null>(null)
+  const [opError, setOpError] = useState<string | null>(null)
+
+  const form = useForm({
     defaultValues: {
       input: '',
       signature: '',
-      hashAlgorithm: 'sha2-256' as (typeof HASH_ALGORITHMS)[number],
+      hashAlgorithm: 'sha2-256' as HashAlgorithm,
     },
-    validators: {
-      onChange: verifySchema,
-    },
+    validators: { onChange: verifySchema },
     onSubmit: async ({ value }) => {
-      setVerifyError(null)
-      setVerifyOutcome(null)
+      setOpError(null)
+      setOutcome(null)
       try {
-        const inputB64 = encodeUtf8Base64(value.input)
         const valid = await client.transitVerify(
           mount,
           keyName,
-          inputB64,
+          encodeUtf8Base64(value.input),
           value.signature.trim(),
           value.hashAlgorithm,
         )
-        setVerifyOutcome(valid)
-        if (valid) {
-          toast.success('Signature is valid')
-        } else {
-          toast.error('Signature verification failed')
-        }
+        setOutcome(valid)
       } catch (err) {
-        const msg = err instanceof Error ? err.message : 'Verification failed'
-        setVerifyError(msg)
-        toast.error(msg)
+        setOpError(err instanceof Error ? err.message : 'Verification failed')
       }
     },
   })
 
-  async function handleQuickVerify() {
-    if (!signedResult) return
-    verifyForm.setFieldValue('input', signedResult.input)
-    verifyForm.setFieldValue('signature', signedResult.signature)
-    verifyForm.setFieldValue('hashAlgorithm', signedResult.hashAlgorithm)
-    setVerifyError(null)
-    setVerifyOutcome(null)
-    try {
-      const valid = await client.transitVerify(
-        mount,
-        keyName,
-        encodeUtf8Base64(signedResult.input),
-        signedResult.signature,
-        signedResult.hashAlgorithm,
-      )
-      setVerifyOutcome(valid)
-      toast.success(valid ? 'Quick verify passed' : 'Signature did not match')
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Quick verify failed'
-      setVerifyError(msg)
-      toast.error(msg)
-    }
-  }
+  const unsupported =
+    keyInfo && keyInfo.name === keyName && !keyInfo.supports_signing ? keyInfo : null
 
   return (
-    <div className="space-y-6 pt-2">
-      {keyInfo && !keyInfo.supports_signing ? (
-        <div className="flex items-start gap-2 rounded-xl border border-warning/35 bg-warning/10 px-3.5 py-2.5 text-xs text-warning">
-          <AlertTriangle className="mt-0.5 size-4 shrink-0" />
-          <span>
-            Key <code className="font-mono">{keyName}</code> ({keyInfo.type}) does not support
-            asymmetric signing. Create or select an <code className="font-mono">ed25519</code> or{' '}
-            <code className="font-mono">ecdsa-p256</code> key.
-          </span>
-        </div>
+    <div className="space-y-4">
+      {unsupported ? (
+        <UnsupportedNote>
+          Key <span className="font-mono">{keyName}</span> ({unsupported.type}) does not support
+          signing.
+        </UnsupportedNote>
       ) : null}
 
-      {/* Sign Section */}
-      <div className="space-y-4 rounded-xl border border-hairline bg-canvas/40 p-4">
-        <div className="flex items-center justify-between">
-          <h4 className="text-xs font-semibold tracking-tight text-fg">1. Sign Payload</h4>
-          <Badge variant="outline" className="font-mono text-[10px]">
-            POST /sign/{keyName}
-          </Badge>
-        </div>
-
-        <form
-          onSubmit={(e) => {
-            e.preventDefault()
-            e.stopPropagation()
-            void signForm.handleSubmit()
-          }}
-          className="space-y-3"
-        >
-          <signForm.Field name="input" validators={{ onChange: signSchema.shape.input }}>
-            {(field) => {
-              const err = field.state.meta.errors[0]
-              return (
-                <div className="space-y-1.5">
-                  <Label htmlFor="sign-input">Message (UTF-8)</Label>
-                  <Textarea
-                    id="sign-input"
-                    rows={3}
-                    value={field.state.value}
-                    onBlur={field.handleBlur}
-                    onChange={(e) => field.handleChange(e.target.value)}
-                    placeholder="Payload to sign…"
-                    className="font-mono text-xs"
-                  />
-                  {field.state.meta.isTouched && err ? (
-                    <p className="text-[11px] text-danger">{formatFieldError(err)}</p>
-                  ) : null}
-                </div>
-              )
-            }}
-          </signForm.Field>
-
-          <div className="flex flex-wrap items-end justify-between gap-3">
-            <signForm.Field name="hashAlgorithm">
-              {(field) => (
-                <div className="w-44 space-y-1.5">
-                  <Label htmlFor="sign-hash">Hash Algorithm</Label>
-                  <Select
-                    value={field.state.value}
-                    onValueChange={(v) => {
-                      if (isHashAlgorithm(v)) field.handleChange(v)
-                    }}
-                  >
-                    <SelectTrigger id="sign-hash" className="h-8 font-mono text-xs">
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {HASH_ALGORITHMS.map((alg) => (
-                        <SelectItem key={alg} value={alg} className="font-mono text-xs">
-                          {alg}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                </div>
-              )}
-            </signForm.Field>
-
-            <signForm.Subscribe selector={(s) => [s.isSubmitting, s.canSubmit]}>
-              {([isSubmitting, canSubmit]) => (
-                <Button type="submit" size="sm" disabled={!canSubmit || isSubmitting}>
-                  <Fingerprint className="size-3.5" />
-                  {isSubmitting ? 'Signing…' : 'Sign Message'}
-                </Button>
-              )}
-            </signForm.Subscribe>
-          </div>
-        </form>
-
-        {signError ? (
-          <div className="rounded-lg border border-danger/35 bg-danger/10 px-3 py-2 text-xs text-danger">
-            {signError}
-          </div>
-        ) : null}
-
-        {signedResult ? (
-          <div className="space-y-2 pt-1">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <Badge variant="success">Signed</Badge>
-                {signedResult.keyVersion !== undefined ? (
-                  <Badge variant="outline" className="font-mono">
-                    v{signedResult.keyVersion}
-                  </Badge>
+      <form
+        onSubmit={(e) => {
+          e.preventDefault()
+          e.stopPropagation()
+          void form.handleSubmit()
+        }}
+        className="space-y-4"
+      >
+        <form.Field name="input" validators={{ onChange: verifySchema.shape.input }}>
+          {(field) => {
+            const err = field.state.meta.errors[0]
+            return (
+              <div className="space-y-1.5">
+                <Label htmlFor="transit-verify-input">Message</Label>
+                <Textarea
+                  id="transit-verify-input"
+                  rows={3}
+                  value={field.state.value}
+                  onBlur={field.handleBlur}
+                  onChange={(e) => field.handleChange(e.target.value)}
+                  placeholder="Original message"
+                />
+                {field.state.meta.isTouched && err ? (
+                  <FieldError message={formatFieldError(err)} />
                 ) : null}
               </div>
-              <Button size="xs" variant="secondary" onClick={() => void handleQuickVerify()}>
-                <ShieldCheck className="size-3.5 text-accent" />
-                Quick Verify Signature
-              </Button>
-            </div>
-            <CodeBlock value={signedResult.signature} label="signature" />
-          </div>
-        ) : null}
-      </div>
-
-      {/* Verify Section */}
-      <div className="space-y-4 rounded-xl border border-hairline bg-canvas/40 p-4">
-        <div className="flex items-center justify-between">
-          <h4 className="text-xs font-semibold tracking-tight text-fg">2. Verify Signature</h4>
-          <Badge variant="outline" className="font-mono text-[10px]">
-            POST /verify/{keyName}
-          </Badge>
-        </div>
-
-        <form
-          onSubmit={(e) => {
-            e.preventDefault()
-            e.stopPropagation()
-            void verifyForm.handleSubmit()
+            )
           }}
-          className="space-y-3"
-        >
-          <verifyForm.Field name="input" validators={{ onChange: verifySchema.shape.input }}>
-            {(field) => {
-              const err = field.state.meta.errors[0]
-              return (
-                <div className="space-y-1.5">
-                  <Label htmlFor="verify-input">Original Message (UTF-8)</Label>
-                  <Textarea
-                    id="verify-input"
-                    rows={2}
-                    value={field.state.value}
-                    onBlur={field.handleBlur}
-                    onChange={(e) => field.handleChange(e.target.value)}
-                    placeholder="Original plaintext message…"
-                    className="font-mono text-xs"
-                  />
-                  {field.state.meta.isTouched && err ? (
-                    <p className="text-[11px] text-danger">{formatFieldError(err)}</p>
-                  ) : null}
-                </div>
-              )
-            }}
-          </verifyForm.Field>
+        </form.Field>
 
-          <verifyForm.Field
-            name="signature"
-            validators={{ onChange: verifySchema.shape.signature }}
-          >
-            {(field) => {
-              const err = field.state.meta.errors[0]
-              return (
-                <div className="space-y-1.5">
-                  <Label htmlFor="verify-sig">Signature</Label>
-                  <Input
-                    id="verify-sig"
-                    value={field.state.value}
-                    onBlur={field.handleBlur}
-                    onChange={(e) => field.handleChange(e.target.value)}
-                    placeholder="vault:v1:..."
-                    className="font-mono text-xs"
-                  />
-                  {field.state.meta.isTouched && err ? (
-                    <p className="text-[11px] text-danger">{formatFieldError(err)}</p>
-                  ) : null}
-                </div>
-              )
-            }}
-          </verifyForm.Field>
+        <form.Field name="signature" validators={{ onChange: verifySchema.shape.signature }}>
+          {(field) => {
+            const err = field.state.meta.errors[0]
+            return (
+              <div className="space-y-1.5">
+                <Label htmlFor="transit-verify-signature">Signature</Label>
+                <Input
+                  id="transit-verify-signature"
+                  value={field.state.value}
+                  onBlur={field.handleBlur}
+                  onChange={(e) => field.handleChange(e.target.value)}
+                  placeholder="vault:v1:…"
+                  className="font-mono"
+                />
+                {field.state.meta.isTouched && err ? (
+                  <FieldError message={formatFieldError(err)} />
+                ) : null}
+              </div>
+            )
+          }}
+        </form.Field>
 
-          <div className="flex flex-wrap items-end justify-between gap-3">
-            <verifyForm.Field name="hashAlgorithm">
-              {(field) => (
-                <div className="w-44 space-y-1.5">
-                  <Label htmlFor="verify-hash">Hash Algorithm</Label>
-                  <Select
-                    value={field.state.value}
-                    onValueChange={(v) => {
-                      if (isHashAlgorithm(v)) field.handleChange(v)
-                    }}
-                  >
-                    <SelectTrigger id="verify-hash" className="h-8 font-mono text-xs">
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {HASH_ALGORITHMS.map((alg) => (
-                        <SelectItem key={alg} value={alg} className="font-mono text-xs">
-                          {alg}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                </div>
-              )}
-            </verifyForm.Field>
-
-            <verifyForm.Subscribe selector={(s) => [s.isSubmitting, s.canSubmit]}>
-              {([isSubmitting, canSubmit]) => (
-                <Button
-                  type="submit"
-                  size="sm"
-                  variant="secondary"
-                  disabled={!canSubmit || isSubmitting}
-                >
-                  <ShieldCheck className="size-3.5" />
-                  {isSubmitting ? 'Verifying…' : 'Verify Signature'}
-                </Button>
-              )}
-            </verifyForm.Subscribe>
-          </div>
-        </form>
-
-        {verifyError ? (
-          <div className="rounded-lg border border-danger/35 bg-danger/10 px-3 py-2 text-xs text-danger">
-            {verifyError}
-          </div>
-        ) : null}
-
-        {verifyOutcome !== null ? (
-          <div
-            className={cn(
-              'flex items-center gap-2 rounded-xl border px-3.5 py-2.5 text-xs font-medium',
-              verifyOutcome
-                ? 'border-success/35 bg-success/10 text-success'
-                : 'border-danger/35 bg-danger/10 text-danger',
+        <div className="flex flex-wrap items-end justify-between gap-3">
+          <form.Field name="hashAlgorithm">
+            {(field) => (
+              <HashSelect
+                id="transit-verify-hash"
+                value={field.state.value}
+                onChange={field.handleChange}
+              />
             )}
-          >
-            {verifyOutcome ? (
-              <>
-                <CheckCircle2 className="size-4 shrink-0" />
-                Signature is cryptographically valid for this payload and key.
-              </>
-            ) : (
-              <>
-                <XCircle className="size-4 shrink-0" />
-                Invalid signature — payload or signature does not match key &ldquo;{keyName}&rdquo;.
-              </>
+          </form.Field>
+
+          <form.Subscribe selector={(s) => [s.isSubmitting, s.canSubmit]}>
+            {([isSubmitting, canSubmit]) => (
+              <Button type="submit" variant="secondary" disabled={!canSubmit || isSubmitting}>
+                {isSubmitting ? 'Verifying…' : 'Verify signature'}
+              </Button>
             )}
-          </div>
-        ) : null}
-      </div>
+          </form.Subscribe>
+        </div>
+      </form>
+
+      <OpError message={opError} />
+
+      {outcome !== null ? (
+        <p className={cn('text-sm', outcome ? 'text-success' : 'text-danger')} role="status">
+          {outcome
+            ? 'Signature is valid for this message and key.'
+            : 'Signature does not match this message and key.'}
+        </p>
+      ) : null}
     </div>
   )
 }
 
 function HmacPanel({ mount, keyName }: { mount: string; keyName: string }) {
   const client = useOpenBaoClient()
-  const [hmacResult, setHmacResult] = useState<{ hmac: string; algorithm: string } | null>(null)
+  const [result, setResult] = useState<{ hmac: string; algorithm: HashAlgorithm } | null>(null)
   const [opError, setOpError] = useState<string | null>(null)
 
   const form = useForm({
-    defaultValues: {
-      input: '',
-      algorithm: 'sha2-256' as (typeof HASH_ALGORITHMS)[number],
-    },
-    validators: {
-      onChange: hmacSchema,
-    },
+    defaultValues: { input: '', algorithm: 'sha2-256' as HashAlgorithm },
+    validators: { onChange: hmacSchema },
     onSubmit: async ({ value }) => {
       setOpError(null)
       try {
-        const inputB64 = encodeUtf8Base64(value.input)
-        const res = await client.transitHmac(mount, keyName, inputB64, value.algorithm)
-        setHmacResult({ hmac: res.hmac, algorithm: value.algorithm })
-        toast.success('HMAC digest generated')
+        const res = await client.transitHmac(
+          mount,
+          keyName,
+          encodeUtf8Base64(value.input),
+          value.algorithm,
+        )
+        setResult({ hmac: res.hmac, algorithm: value.algorithm })
+        toast.success('HMAC generated')
       } catch (err) {
-        const msg = err instanceof Error ? err.message : 'HMAC generation failed'
-        setOpError(msg)
-        toast.error(msg)
+        setOpError(err instanceof Error ? err.message : 'HMAC generation failed')
       }
     },
   })
 
   return (
-    <div className="space-y-4 pt-2">
+    <div className="space-y-4">
       <form
         onSubmit={(e) => {
           e.preventDefault()
@@ -1227,18 +1347,17 @@ function HmacPanel({ mount, keyName }: { mount: string; keyName: string }) {
             const err = field.state.meta.errors[0]
             return (
               <div className="space-y-1.5">
-                <Label htmlFor="hmac-input">Payload (UTF-8)</Label>
+                <Label htmlFor="transit-hmac-input">Input</Label>
                 <Textarea
-                  id="hmac-input"
+                  id="transit-hmac-input"
                   rows={4}
                   value={field.state.value}
                   onBlur={field.handleBlur}
                   onChange={(e) => field.handleChange(e.target.value)}
-                  placeholder="Webhook body or message to authenticate…"
-                  className="font-mono text-xs"
+                  placeholder="Input to authenticate"
                 />
                 {field.state.meta.isTouched && err ? (
-                  <p className="text-[11px] text-danger">{formatFieldError(err)}</p>
+                  <FieldError message={formatFieldError(err)} />
                 ) : null}
               </div>
             )
@@ -1248,177 +1367,149 @@ function HmacPanel({ mount, keyName }: { mount: string; keyName: string }) {
         <div className="flex flex-wrap items-end justify-between gap-3">
           <form.Field name="algorithm">
             {(field) => (
-              <div className="w-48 space-y-1.5">
-                <Label htmlFor="hmac-alg">Hash Algorithm</Label>
-                <Select
-                  value={field.state.value}
-                  onValueChange={(v) => {
-                    if (isHashAlgorithm(v)) field.handleChange(v)
-                  }}
-                >
-                  <SelectTrigger id="hmac-alg" className="h-8 font-mono text-xs">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {HASH_ALGORITHMS.map((alg) => (
-                      <SelectItem key={alg} value={alg} className="font-mono text-xs">
-                        {alg}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </div>
+              <HashSelect
+                id="transit-hmac-algorithm"
+                value={field.state.value}
+                onChange={field.handleChange}
+              />
             )}
           </form.Field>
 
           <form.Subscribe selector={(s) => [s.isSubmitting, s.canSubmit]}>
             {([isSubmitting, canSubmit]) => (
               <Button type="submit" disabled={!canSubmit || isSubmitting}>
-                <Hash className="size-3.5" />
-                {isSubmitting ? 'Computing…' : 'Generate HMAC'}
+                {isSubmitting ? 'Generating…' : 'Generate HMAC'}
               </Button>
             )}
           </form.Subscribe>
         </div>
       </form>
 
-      {opError ? (
-        <div className="rounded-lg border border-danger/35 bg-danger/10 px-3 py-2 text-xs text-danger">
-          {opError}
-        </div>
-      ) : null}
+      <OpError message={opError} />
 
-      {hmacResult ? (
-        <div className="space-y-2 pt-2">
-          <Badge variant="success">HMAC Computed</Badge>
-          <CodeBlock value={hmacResult.hmac} label={`hmac (${hmacResult.algorithm})`} />
-        </div>
-      ) : null}
+      {result ? <ResultBlock label="HMAC" value={result.hmac} meta={result.algorithm} /> : null}
     </div>
   )
 }
 
-function CreateTransitKeyDialog({
+function RewrapPanel({
   mount,
-  onClose,
-  onCreated,
+  keyName,
+  onSendToDecrypt,
 }: {
   mount: string
-  onClose: () => void
-  onCreated: (name: string) => Promise<void>
+  keyName: string
+  onSendToDecrypt: (ciphertext: string, context: string) => void
 }) {
   const client = useOpenBaoClient()
+  const [result, setResult] = useState<{ ciphertext: string; keyVersion?: number } | null>(null)
+  const [submittedContext, setSubmittedContext] = useState('')
+  const [opError, setOpError] = useState<string | null>(null)
 
   const form = useForm({
-    defaultValues: {
-      name: '',
-      type: 'aes256-gcm96' as (typeof TRANSIT_KEY_TYPES)[number]['value'],
-    },
-    validators: {
-      onChange: createKeySchema,
-    },
+    defaultValues: { ciphertext: '', context: '' },
+    validators: { onChange: rewrapSchema },
     onSubmit: async ({ value }) => {
-      const cleanName = value.name.trim()
+      setOpError(null)
       try {
-        await client.createTransitKey(mount, cleanName, value.type)
-        toast.success(`Created transit key "${cleanName}" (${value.type})`)
-        await onCreated(cleanName)
+        const res = await client.transitRewrap(
+          mount,
+          keyName,
+          value.ciphertext.trim(),
+          value.context.trim() ? encodeUtf8Base64(value.context) : undefined,
+        )
+        setResult({ ciphertext: res.ciphertext, keyVersion: res.key_version })
+        toast.success('Ciphertext rewrapped with the latest key version')
       } catch (err) {
-        toast.error(err instanceof Error ? err.message : 'Failed to create transit key')
+        setOpError(err instanceof Error ? err.message : 'Rewrap failed')
       }
     },
   })
 
   return (
-    <Dialog
-      open
-      onOpenChange={(open) => {
-        if (!open) onClose()
-      }}
-    >
-      <DialogContent className="max-w-md">
-        <DialogHeader>
-          <DialogTitle>Create Transit Key</DialogTitle>
-          <DialogDescription>
-            Provisions a new named cryptographic key under{' '}
-            <code className="font-mono">{mount}/keys/&lt;name&gt;</code>.
-          </DialogDescription>
-        </DialogHeader>
+    <div className="space-y-4">
+      <p className="text-sm text-fg-muted">
+        Re-encrypts ciphertext under the latest version of this key.
+      </p>
 
-        <form
-          onSubmit={(e) => {
-            e.preventDefault()
-            e.stopPropagation()
-            void form.handleSubmit()
-          }}
-          className="space-y-4"
-        >
-          <form.Field name="name" validators={{ onChange: createKeySchema.shape.name }}>
-            {(field) => {
-              const err = field.state.meta.errors[0]
-              return (
-                <div className="space-y-1.5">
-                  <Label htmlFor="transit-new-name">Key Name</Label>
-                  <Input
-                    id="transit-new-name"
-                    value={field.state.value}
-                    onBlur={field.handleBlur}
-                    onChange={(e) => field.handleChange(e.target.value)}
-                    placeholder="payments-pii"
-                    className="font-mono text-xs"
-                    autoFocus
-                  />
-                  {field.state.meta.isTouched && err ? (
-                    <p className="text-[11px] text-danger">{formatFieldError(err)}</p>
-                  ) : null}
-                </div>
-              )
-            }}
-          </form.Field>
-
-          <form.Field name="type" validators={{ onChange: createKeySchema.shape.type }}>
-            {(field) => (
+      <form
+        onSubmit={(e) => {
+          e.preventDefault()
+          e.stopPropagation()
+          setSubmittedContext(form.state.values.context)
+          void form.handleSubmit()
+        }}
+        className="space-y-4"
+      >
+        <form.Field name="ciphertext" validators={{ onChange: rewrapSchema.shape.ciphertext }}>
+          {(field) => {
+            const err = field.state.meta.errors[0]
+            return (
               <div className="space-y-1.5">
-                <Label htmlFor="transit-new-type">Cipher / Key Type</Label>
-                <Select
+                <Label htmlFor="transit-rewrap-ciphertext">Ciphertext</Label>
+                <Textarea
+                  id="transit-rewrap-ciphertext"
+                  rows={4}
                   value={field.state.value}
-                  onValueChange={(val) => {
-                    const matched = TRANSIT_KEY_TYPES.find((t) => t.value === val)
-                    if (matched) field.handleChange(matched.value)
-                  }}
-                >
-                  <SelectTrigger id="transit-new-type" className="font-mono text-xs">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {TRANSIT_KEY_TYPES.map((t) => (
-                      <SelectItem key={t.value} value={t.value}>
-                        <div className="flex flex-col">
-                          <span className="font-mono text-xs">{t.label}</span>
-                          <span className="text-[10px] text-fg-subtle">{t.hint}</span>
-                        </div>
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
+                  onBlur={field.handleBlur}
+                  onChange={(e) => field.handleChange(e.target.value)}
+                  placeholder="vault:v1:…"
+                  className="font-mono"
+                />
+                {field.state.meta.isTouched && err ? (
+                  <FieldError message={formatFieldError(err)} />
+                ) : null}
               </div>
-            )}
-          </form.Field>
+            )
+          }}
+        </form.Field>
 
-          <DialogFooter>
-            <Button variant="outline" onClick={onClose}>
-              Cancel
+        <form.Field name="context">
+          {(field) => (
+            <div className="space-y-1.5">
+              <Label htmlFor="transit-rewrap-context">
+                Derivation context <span className="text-fg-subtle">(optional)</span>
+              </Label>
+              <Input
+                id="transit-rewrap-context"
+                value={field.state.value}
+                onBlur={field.handleBlur}
+                onChange={(e) => field.handleChange(e.target.value)}
+                placeholder="tenant-42"
+                className="font-mono"
+              />
+            </div>
+          )}
+        </form.Field>
+
+        <OpError message={opError} />
+
+        <form.Subscribe selector={(s) => [s.isSubmitting, s.canSubmit]}>
+          {([isSubmitting, canSubmit]) => (
+            <Button type="submit" disabled={!canSubmit || isSubmitting}>
+              {isSubmitting ? 'Rewrapping…' : 'Rewrap ciphertext'}
             </Button>
-            <form.Subscribe selector={(s) => [s.isSubmitting, s.canSubmit]}>
-              {([isSubmitting, canSubmit]) => (
-                <Button type="submit" disabled={!canSubmit || isSubmitting}>
-                  {isSubmitting ? 'Creating…' : 'Create Key'}
-                </Button>
-              )}
-            </form.Subscribe>
-          </DialogFooter>
-        </form>
-      </DialogContent>
-    </Dialog>
+          )}
+        </form.Subscribe>
+      </form>
+
+      {result ? (
+        <ResultBlock
+          label="Ciphertext"
+          value={result.ciphertext}
+          meta={result.keyVersion !== undefined ? `key v${result.keyVersion}` : undefined}
+          action={
+            <Button
+              size="sm"
+              variant="secondary"
+              onClick={() => onSendToDecrypt(result.ciphertext, submittedContext)}
+            >
+              Send to decrypt
+              <ArrowRight />
+            </Button>
+          }
+        />
+      ) : null}
+    </div>
   )
 }

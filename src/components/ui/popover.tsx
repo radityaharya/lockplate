@@ -8,7 +8,7 @@ export const PopoverClose = BasePopover.Close
 
 export function PopoverContent({
   className,
-  sideOffset = 6,
+  sideOffset = 4,
   align = 'start',
   ...props
 }: React.ComponentProps<typeof BasePopover.Popup> & {
@@ -20,7 +20,7 @@ export function PopoverContent({
       <BasePopover.Positioner sideOffset={sideOffset} align={align} className="z-50">
         <BasePopover.Popup
           className={cn(
-            'w-80 rounded-xl border border-hairline-strong bg-surface-elevated p-4 text-fg shadow-xl outline-none',
+            'w-80 rounded-lg border border-hairline-strong bg-surface-elevated p-3 text-fg shadow-float outline-none',
             className,
           )}
           {...props}

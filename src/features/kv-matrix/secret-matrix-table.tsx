@@ -2,70 +2,49 @@ import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties }
 import { useHotkey } from '@tanstack/react-hotkeys'
 import { useDebouncedValue } from '@tanstack/react-pacer'
 import { useQueries, useQuery, useQueryClient } from '@tanstack/react-query'
-import {
-  columnFilteringFeature,
-  columnVisibilityFeature,
-  createColumnHelper,
-  createFilteredRowModel,
-  createSortedRowModel,
-  globalFilteringFeature,
-  rowSortingFeature,
-  sortFn_alphanumeric,
-  tableFeatures,
-  useTable,
-  type ColumnDef,
-  type ColumnFiltersState,
-  type ColumnVisibilityState,
-  type SortingState,
-} from '@tanstack/react-table'
+import { useNavigate } from '@tanstack/react-router'
 import { useVirtualizer } from '@tanstack/react-virtual'
 import {
-  AlertCircle,
   ArrowDown,
   ArrowUp,
-  ArrowUpDown,
-  ArrowUpRight,
-  Braces,
   Check,
-  Columns3,
+  ChevronDown,
+  ChevronRight,
+  CircleDot,
+  CircleHelp,
   Copy,
   Download,
   Eye,
   EyeOff,
-  FileCode2,
-  FileJson,
-  FileText,
-  FolderPlus,
+  Folder,
   History,
-  KeyRound,
-  Link2,
   Lock,
+  Maximize2,
   MoreHorizontal,
-  Pencil,
   Plus,
   RefreshCw,
   Search,
+  Settings2,
+  Share2,
   SlidersHorizontal,
-  Sparkles,
-  Tag,
+  StickyNote,
   Terminal,
-  ToggleLeft,
   Trash2,
   Undo2,
   Upload,
   X,
 } from 'lucide-react'
 import { toast } from 'sonner'
-import { Badge } from '@/components/ui/badge'
-import { Button } from '@/components/ui/button'
 import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from '@/components/ui/dialog'
+  AlertDialog,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from '@/components/ui/alert-dialog'
+import { Button } from '@/components/ui/button'
+import { Checkbox } from '@/components/ui/checkbox'
 import {
   DropdownMenu,
   DropdownMenuCheckboxItem,
@@ -77,20 +56,39 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
 import { Input } from '@/components/ui/input'
-import { Kbd } from '@/components/ui/kbd'
+import { Label } from '@/components/ui/label'
+import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { Switch } from '@/components/ui/switch'
-import { Textarea } from '@/components/ui/textarea'
+import { Tabs } from '@/components/ui/tabs'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
+import {
+  EmptyState,
+  EnvLabel,
+  EnvSegmented,
+  PageHeader,
+  PageTabsList,
+  PageTabsPanel,
+  PageTabsTrigger,
+  PageWide,
+  RowActions,
+  TableShell,
+  envDotClass,
+  envRuleClass,
+} from '@/components/layout/page'
 import { useOpenBaoClient } from '@/features/auth/auth-store'
+import { EnvImportDialog } from '@/features/env-io/env-import-dialog'
 import { serializeSecrets, type ExportFormat } from '@/lib/env-parser'
 import { OpenBaoError } from '@/lib/openbao/client'
-import type { SecretValueType } from '@/lib/openbao/metadata'
 import { baoQueries, baoQueryKeys } from '@/lib/openbao/queries'
 import type { KvMetadata } from '@/lib/openbao/schemas'
-import type { MatrixSearch } from '@/lib/router-search'
-import { cn, envToneClass, sortEnvironmentNames } from '@/lib/utils'
-import { AddEnvDialog } from './add-env-dialog'
-import { AddSecretDialog } from './add-secret-dialog'
+import type { MatrixSearch, MatrixTab } from '@/lib/router-search'
+import { cn, sortEnvironmentNames } from '@/lib/utils'
+import { ComparePanel } from '@/features/diff-promote/promote-drawer'
+import { VersionHistoryPanel } from '@/features/versions/history-panel'
+import { ActivityPanel } from './activity-drawer'
+import { AddEnvPopover } from './add-env-popover'
+import { ConnectPopover } from './connect-popover'
+import { InsightsPanel } from './health-scanner-drawer'
 import {
   buildEnvCapabilityPaths,
   buildEnvSubPath,
@@ -106,7 +104,11 @@ import {
   type SecretMatrixRow,
   type StagedChanges,
 } from './matrix-builder'
-import { MetadataDrawer, type MetadataDrawerTarget } from './metadata-drawer'
+import { RowDetailPanel } from './row-detail-panel'
+import { readEnvOrder } from './metadata-panel'
+import { SecretGeneratorPopover, generateCryptoSecret } from './secret-generator-popover'
+import { SettingsTab } from './settings-tab'
+import { SharePopover } from './share-popover'
 import { StagedChangesDock } from './staged-changes-dock'
 
 export interface KvMatrixWorkspaceProps {
@@ -114,802 +116,136 @@ export interface KvMatrixWorkspaceProps {
   app: string
   search: MatrixSearch
   onSearchChange: (updater: (prev: MatrixSearch) => MatrixSearch) => void
-  onOpenVersions: (opts: { env: string; path: string }) => void
-  onOpenPromote: (opts: {
-    environments: string[]
-    secretsByEnv: Record<string, Record<string, string>>
-    versionsByEnv: Record<string, number>
-    capabilitiesByEnv: Record<string, EnvCapabilities>
-    defaultSourceEnv?: string
-    defaultTargetEnv?: string
-  }) => void
-  onOpenImport: (opts: {
-    environments: string[]
-    secretsByEnv: Record<string, Record<string, string>>
-    versionsByEnv: Record<string, number>
-    capabilitiesByEnv: Record<string, EnvCapabilities>
-    defaultEnv?: string
-  }) => void
-  externalStaged?: StagedChanges
-  onConsumeExternalStaged?: () => void
 }
 
-const matrixFeatures = tableFeatures({
-  columnVisibilityFeature,
-  columnFilteringFeature,
-  globalFilteringFeature,
-  rowSortingFeature,
-  filteredRowModel: createFilteredRowModel(),
-  sortedRowModel: createSortedRowModel(),
-  sortFns: {
-    alphanumeric: sortFn_alphanumeric,
-  },
-})
+const MASK = '•'.repeat(12)
+const TABS: Array<{ value: MatrixTab; label: string }> = [
+  { value: 'secrets', label: 'Secrets' },
+  { value: 'compare', label: 'Compare' },
+  { value: 'history', label: 'History' },
+  { value: 'activity', label: 'Activity' },
+  { value: 'insights', label: 'Insights' },
+  { value: 'settings', label: 'Settings' },
+]
 
-const columnHelper = createColumnHelper<typeof matrixFeatures, SecretMatrixRow>()
-
-interface KeyFilterCriteria {
-  diff?: MatrixSearch['diff']
-  tag?: string
-}
-
-interface RichEditorTarget {
-  key: string
-  env: string
-  valueType: SecretValueType
-  initialValue: string
-}
-
-function maskSecretValue(value: string): string {
-  if (value.length === 0) return '(empty)'
-  const dots = Math.min(Math.max(value.length, 6), 16)
-  return '•'.repeat(dots)
-}
-
-function downloadTextFile(filename: string, content: string, mimeType: string) {
-  const blob = new Blob([content], { type: mimeType })
+function downloadText(filename: string, content: string, mime: string) {
+  const blob = new Blob([content], { type: mime })
   const url = URL.createObjectURL(blob)
-  const anchor = document.createElement('a')
-  anchor.href = url
-  anchor.download = filename
-  document.body.appendChild(anchor)
-  anchor.click()
-  anchor.remove()
+  const a = document.createElement('a')
+  a.href = url
+  a.download = filename
+  document.body.appendChild(a)
+  a.click()
+  a.remove()
   URL.revokeObjectURL(url)
 }
 
-function ValueTypePill({ valueType }: { valueType: SecretValueType }) {
-  if (valueType === 'string') return null
-  if (valueType === 'boolean') {
-    return (
-      <span className="inline-flex items-center gap-0.5 rounded border border-info/30 bg-info/12 px-1 py-0 text-[9px] font-semibold tracking-wide text-info uppercase">
-        <ToggleLeft className="size-2.5" />
-        bool
-      </span>
-    )
-  }
-  if (valueType === 'json') {
-    return (
-      <span className="inline-flex items-center gap-0.5 rounded border border-accent/30 bg-accent-soft px-1 py-0 text-[9px] font-semibold tracking-wide text-accent uppercase">
-        <Braces className="size-2.5" />
-        json
-      </span>
-    )
-  }
-  if (valueType === 'url') {
-    return (
-      <span className="inline-flex items-center gap-0.5 rounded border border-hairline-strong bg-surface-elevated px-1 py-0 text-[9px] font-semibold tracking-wide text-fg-muted uppercase">
-        <Link2 className="size-2.5" />
-        url
-      </span>
-    )
-  }
-  return (
-    <span className="inline-flex items-center gap-0.5 rounded border border-warning/30 bg-warning/12 px-1 py-0 text-[9px] font-semibold tracking-wide text-warning uppercase">
-      <FileCode2 className="size-2.5" />
-      multi
-    </span>
-  )
-}
-
-interface MatrixCellProps {
-  row: SecretMatrixRow
-  env: string
-  cell: SecretCellState
-  capabilities: EnvCapabilities
-  environments: readonly string[]
-  isRevealed: boolean
-  isEditing: boolean
-  onToggleReveal: () => void
-  onStartEdit: () => void
-  onCancelEdit: () => void
-  onStageValue: (value: string | null) => void
-  onRevertCell: () => void
-  onOpenRichEditor: (initialValue: string) => void
-}
-
-interface InlineCellEditorProps {
-  initialValue: string
-  dirtyClass: string
-  onCommit: (value: string) => void
-  onCancel: () => void
-}
-
-function InlineCellEditor({ initialValue, dirtyClass, onCommit, onCancel }: InlineCellEditorProps) {
-  const [draft, setDraft] = useState(initialValue)
-
-  const handleCommit = () => {
-    onCommit(draft)
-  }
-
-  return (
-    <div className={cn('flex h-full items-center gap-1.5 px-2 py-1.5', dirtyClass)}>
-      <Input
-        autoFocus
-        value={draft}
-        onChange={(e) => setDraft(e.target.value)}
-        onBlur={handleCommit}
-        onKeyDown={(e) => {
-          if (e.key === 'Enter') {
-            e.preventDefault()
-            handleCommit()
-          } else if (e.key === 'Escape') {
-            e.preventDefault()
-            onCancel()
-          }
-        }}
-        className="h-7 flex-1 border-accent/60 bg-canvas px-2 font-mono text-xs"
-        placeholder="Enter secret value…"
-      />
-      <Button
-        variant="ghost"
-        size="icon-sm"
-        onMouseDown={(e) => e.preventDefault()}
-        onClick={handleCommit}
-        title="Stage value (Enter)"
-        className="size-6 text-accent hover:bg-accent-soft"
-      >
-        <Check className="size-3.5" />
-      </Button>
-      <Button
-        variant="ghost"
-        size="icon-sm"
-        onMouseDown={(e) => e.preventDefault()}
-        onClick={onCancel}
-        title="Cancel (Esc)"
-        className="size-6 text-fg-subtle hover:text-fg"
-      >
-        <X className="size-3.5" />
-      </Button>
-    </div>
-  )
-}
-
-function MatrixCell({
-  row,
-  env,
-  cell,
-  capabilities,
-  environments,
-  isRevealed,
-  isEditing,
-  onToggleReveal,
-  onStartEdit,
-  onCancelEdit,
-  onStageValue,
-  onRevertCell,
-  onOpenRichEditor,
-}: MatrixCellProps) {
-  const [copied, setCopied] = useState(false)
-  const [isPeeking, setIsPeeking] = useState(false)
-  const copyTimerRef = useRef<number | null>(null)
-
-  useEffect(() => {
-    return () => {
-      if (copyTimerRef.current !== null) {
-        window.clearTimeout(copyTimerRef.current)
-      }
+type DisplayItem =
+  | {
+      kind: 'folder'
+      id: string
+      name: string
+      fullPath: string
+      keyCount: number
+      folderCount: number
     }
-  }, [])
+  | { kind: 'key'; id: string; row: SecretMatrixRow }
 
-  const siblingSources = useMemo(() => {
-    return environments
-      .filter((other) => other !== env && row.cells[other]?.exists)
-      .map((other) => ({
-        env: other,
-        value: row.cells[other]?.effectiveValue ?? '',
-      }))
-  }, [environments, env, row.cells])
-
-  const handleCopy = async () => {
-    if (cell.effectiveValue === undefined) return
-    try {
-      await navigator.clipboard.writeText(cell.effectiveValue)
-      setCopied(true)
-      toast.success(`Copied ${row.key} (${env})`)
-      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current)
-      copyTimerRef.current = window.setTimeout(() => setCopied(false), 1400)
-    } catch {
-      toast.error('Clipboard access denied')
-    }
-  }
-
-  const isAdded = cell.isDirty && cell.value === undefined && !cell.isDeleted
-  const isModified = cell.isDirty && cell.value !== undefined && !cell.isDeleted
-  const dirtyClass = cell.isDeleted
-    ? 'ring-1 ring-inset ring-danger/55 bg-danger/10'
-    : isAdded
-      ? 'ring-1 ring-inset ring-accent/65 bg-accent/10'
-      : isModified
-        ? 'ring-1 ring-inset ring-warning/65 bg-warning/10'
-        : ''
-
-  if (!capabilities.canRead) {
-    return (
-      <div className="flex h-full items-center gap-1.5 px-3 py-2 text-[11px] text-fg-subtle">
-        <Lock className="size-3 shrink-0 opacity-75" />
-        <span className="truncate">No read access</span>
-      </div>
-    )
-  }
-
-  if (cell.isDeleted) {
-    return (
-      <div className={cn('flex h-full items-center justify-between gap-2 px-3 py-2', dirtyClass)}>
-        <div className="flex min-w-0 items-center gap-1.5">
-          <Badge variant="danger" className="px-1.5 py-0 text-[10px]">
-            Deleted
-          </Badge>
-          <span className="truncate font-mono text-[11px] text-fg-subtle line-through">
-            {cell.value ? maskSecretValue(cell.value) : 'removed'}
-          </span>
-        </div>
-        <Button
-          variant="ghost"
-          size="xs"
-          onClick={onRevertCell}
-          className="h-6 px-1.5 text-[11px] text-fg-muted hover:text-fg"
-        >
-          <Undo2 className="size-3" />
-          Undo
-        </Button>
-      </div>
-    )
-  }
-
-  if (!cell.exists && !isEditing) {
-    return (
-      <div className="group/cell flex h-full items-center justify-between gap-2 px-3 py-2">
-        <span className="font-mono text-[11px] text-fg-subtle/70 italic">unset</span>
-        {capabilities.canWrite ? (
-          <div className="flex items-center gap-1 opacity-70 transition-opacity group-hover/cell:opacity-100">
-            <Button
-              variant="ghost"
-              size="xs"
-              onClick={() => {
-                if (row.valueType === 'json' || row.valueType === 'multiline') {
-                  onOpenRichEditor('')
-                } else if (row.valueType === 'boolean') {
-                  onStageValue('false')
-                } else {
-                  onStartEdit()
-                }
-              }}
-              className="h-6 border border-dashed border-hairline-strong px-2 text-[11px] text-fg-muted hover:border-accent/60 hover:bg-accent-soft hover:text-accent"
-            >
-              <Plus className="size-3" />
-              Set
-            </Button>
-
-            {siblingSources.length > 0 ? (
-              <DropdownMenu>
-                <DropdownMenuTrigger
-                  className="inline-flex h-6 cursor-pointer items-center gap-1 rounded-md border border-hairline bg-surface-elevated/80 px-1.5 text-[11px] font-medium text-fg-muted transition-colors hover:border-hairline-strong hover:text-fg focus-visible:ring-2 focus-visible:ring-accent/60 focus-visible:outline-none"
-                  title="Copy value from sibling environment"
-                >
-                  <Copy className="size-2.5" />
-                  Copy
-                </DropdownMenuTrigger>
-                <DropdownMenuContent align="end" className="min-w-44">
-                  <DropdownMenuGroup>
-                    <DropdownMenuLabel>Copy from environment</DropdownMenuLabel>
-                    {siblingSources.map((src) => {
-                      const tone = envToneClass(src.env)
-                      return (
-                        <DropdownMenuItem
-                          key={src.env}
-                          onClick={() => {
-                            onStageValue(src.value)
-                            toast.success(`Staged ${row.key} in ${env} from ${src.env}`)
-                          }}
-                        >
-                          <span className={cn('size-1.5 rounded-full', tone.dot)} />
-                          <span className="flex-1 truncate">{src.env}</span>
-                          <span className="font-mono text-[10px] text-fg-subtle">
-                            {src.value.length}ch
-                          </span>
-                        </DropdownMenuItem>
-                      )
-                    })}
-                  </DropdownMenuGroup>
-                </DropdownMenuContent>
-              </DropdownMenu>
-            ) : null}
-          </div>
-        ) : (
-          <Lock className="size-3 text-fg-subtle/50" />
-        )}
-      </div>
-    )
-  }
-
-  if (row.valueType === 'boolean' && !isEditing) {
-    const isTrue = cell.effectiveValue?.trim().toLowerCase() === 'true'
-    return (
-      <div
-        className={cn(
-          'group/cell flex h-full items-center justify-between gap-2 px-3 py-2 transition-colors',
-          dirtyClass,
-        )}
-      >
-        <div className="flex items-center gap-2.5">
-          <Switch
-            size="sm"
-            checked={isTrue}
-            disabled={!capabilities.canWrite}
-            onCheckedChange={(checked) => {
-              if (!capabilities.canWrite) return
-              onStageValue(checked ? 'true' : 'false')
-            }}
-            aria-label={`Toggle ${row.key} in ${env}`}
-          />
-          <span
-            className={cn(
-              'font-mono text-xs font-medium',
-              isTrue ? 'text-accent' : 'text-fg-muted',
-            )}
-          >
-            {isTrue ? 'true' : 'false'}
-          </span>
-        </div>
-
-        <div className="flex items-center gap-0.5 opacity-0 transition-opacity group-hover/cell:opacity-100 focus-within:opacity-100">
-          <Button
-            variant="ghost"
-            size="icon-sm"
-            onClick={() => void handleCopy()}
-            title="Copy value"
-            className="size-6 text-fg-subtle hover:text-fg"
-          >
-            {copied ? <Check className="size-3 text-accent" /> : <Copy className="size-3" />}
-          </Button>
-          {cell.isDirty ? (
-            <Button
-              variant="ghost"
-              size="icon-sm"
-              onClick={onRevertCell}
-              title="Revert staged edit"
-              className="size-6 text-warning hover:text-fg"
-            >
-              <Undo2 className="size-3" />
-            </Button>
-          ) : null}
-          {capabilities.canWrite ? (
-            <Button
-              variant="ghost"
-              size="icon-sm"
-              onClick={() => onStageValue(null)}
-              title={`Delete ${row.key} in ${env}`}
-              className="size-6 text-fg-subtle hover:text-danger"
-            >
-              <Trash2 className="size-3" />
-            </Button>
-          ) : null}
-        </div>
-      </div>
-    )
-  }
-
-  if (isEditing) {
-    return (
-      <InlineCellEditor
-        initialValue={cell.effectiveValue ?? ''}
-        dirtyClass={dirtyClass}
-        onCommit={(value) => {
-          onStageValue(value)
-          onCancelEdit()
-        }}
-        onCancel={onCancelEdit}
-      />
-    )
-  }
-
-  const effective = cell.effectiveValue ?? ''
-  const showPlaintext = isRevealed || isPeeking
-  const isRich = row.valueType === 'json' || row.valueType === 'multiline'
-  const singleLinePreview = effective.replace(/\s+/g, ' ')
-
-  const openEditor = () => {
-    if (!capabilities.canWrite) return
-    if (isRich) {
-      onOpenRichEditor(effective)
-    } else {
-      onStartEdit()
-    }
-  }
-
-  return (
-    <div
-      className={cn(
-        'group/cell relative flex h-full items-center justify-between gap-1.5 px-3 py-2 transition-colors',
-        dirtyClass,
-      )}
-    >
-      <button
-        type="button"
-        onClick={openEditor}
-        disabled={!capabilities.canWrite}
-        title={
-          capabilities.canWrite
-            ? isRich
-              ? 'Click to open multiline / JSON editor'
-              : 'Click to edit inline'
-            : 'Read-only environment'
-        }
-        className={cn(
-          'min-w-0 flex-1 truncate text-left font-mono text-xs transition-colors',
-          capabilities.canWrite ? 'cursor-text hover:text-fg' : 'cursor-default',
-          showPlaintext ? 'text-fg' : 'tracking-wider text-fg-muted',
-          effective === '' && 'text-fg-subtle italic',
-        )}
-      >
-        {effective === ''
-          ? '(empty)'
-          : showPlaintext
-            ? singleLinePreview
-            : maskSecretValue(effective)}
-      </button>
-
-      <div className="flex shrink-0 items-center gap-0.5 rounded-md bg-surface/90 pl-1 opacity-0 transition-opacity group-hover/cell:opacity-100 focus-within:opacity-100">
-        <Button
-          variant="ghost"
-          size="icon-sm"
-          onClick={onToggleReveal}
-          onMouseEnter={() => {
-            if (!isRevealed) setIsPeeking(true)
-          }}
-          onMouseLeave={() => setIsPeeking(false)}
-          title={isRevealed ? 'Mask value' : 'Hover to peek, click to toggle reveal'}
-          className="size-6 text-fg-subtle hover:text-fg"
-        >
-          {isRevealed ? <EyeOff className="size-3" /> : <Eye className="size-3" />}
-        </Button>
-
-        <Button
-          variant="ghost"
-          size="icon-sm"
-          onClick={() => void handleCopy()}
-          title="Copy secret value"
-          className="size-6 text-fg-subtle hover:text-fg"
-        >
-          {copied ? <Check className="size-3 text-accent" /> : <Copy className="size-3" />}
-        </Button>
-
-        {capabilities.canWrite ? (
-          <Button
-            variant="ghost"
-            size="icon-sm"
-            onClick={openEditor}
-            title={isRich ? 'Open JSON / multiline editor' : 'Edit value'}
-            className="size-6 text-fg-subtle hover:text-fg"
-          >
-            <Pencil className="size-3" />
-          </Button>
-        ) : null}
-
-        {cell.isDirty ? (
-          <Button
-            variant="ghost"
-            size="icon-sm"
-            onClick={onRevertCell}
-            title="Revert staged change"
-            className="size-6 text-warning hover:text-fg"
-          >
-            <Undo2 className="size-3" />
-          </Button>
-        ) : null}
-
-        {capabilities.canWrite ? (
-          <Button
-            variant="ghost"
-            size="icon-sm"
-            onClick={() => onStageValue(null)}
-            title={`Remove ${row.key} from ${env}`}
-            className="size-6 text-fg-subtle hover:text-danger"
-          >
-            <Trash2 className="size-3" />
-          </Button>
-        ) : null}
-      </div>
-    </div>
-  )
-}
-
-interface RichValueDialogProps {
-  target: RichEditorTarget | null
-  onClose: () => void
-  onSave: (env: string, key: string, value: string) => void
-}
-
-function RichValueDialog({ target, onClose, onSave }: RichValueDialogProps) {
-  return (
-    <Dialog
-      open={Boolean(target)}
-      onOpenChange={(open) => {
-        if (!open) onClose()
-      }}
-    >
-      <DialogContent className="max-w-2xl">
-        {target ? (
-          <RichValueDialogBody
-            key={`${target.env}:${target.key}`}
-            target={target}
-            onClose={onClose}
-            onSave={onSave}
-          />
-        ) : null}
-      </DialogContent>
-    </Dialog>
-  )
-}
-
-function RichValueDialogBody({
-  target,
-  onClose,
-  onSave,
-}: {
-  target: RichEditorTarget
-  onClose: () => void
-  onSave: (env: string, key: string, value: string) => void
-}) {
-  const [draft, setDraft] = useState(target.initialValue)
-
-  const jsonValidation = useMemo(() => {
-    if (target.valueType !== 'json') return null
-    const trimmed = draft.trim()
-    if (!trimmed) return { valid: true as const, error: null }
-    try {
-      JSON.parse(trimmed)
-      return { valid: true as const, error: null }
-    } catch (err) {
-      return {
-        valid: false as const,
-        error: err instanceof Error ? err.message : 'Invalid JSON',
-      }
-    }
-  }, [target.valueType, draft])
-
-  const lineCount = draft ? draft.split('\n').length : 1
-
-  const handleFormatJson = () => {
-    try {
-      const parsed: unknown = JSON.parse(draft)
-      setDraft(JSON.stringify(parsed, null, 2))
-    } catch {
-      toast.error('Cannot format invalid JSON')
-    }
-  }
-
-  const handleCommit = () => {
-    if (jsonValidation && !jsonValidation.valid) {
-      toast.error('Fix JSON syntax errors before staging')
-      return
-    }
-    onSave(target.env, target.key, draft)
-    onClose()
-  }
-
-  return (
-    <>
-      <DialogHeader>
-        <DialogTitle className="flex items-center gap-2 font-mono text-sm">
-          {target.valueType === 'json' ? (
-            <Braces className="size-4 text-accent" />
-          ) : (
-            <FileCode2 className="size-4 text-warning" />
-          )}
-          <span className="truncate">{target.key}</span>
-          <span
-            className={cn(
-              'inline-flex items-center gap-1 rounded-md border px-2 py-0.5 font-sans text-[11px] font-medium',
-              envToneClass(target.env).badge,
-            )}
-          >
-            <span className={cn('size-1.5 rounded-full', envToneClass(target.env).dot)} />
-            {target.env}
-          </span>
-        </DialogTitle>
-        <DialogDescription>
-          Edit {target.valueType === 'json' ? 'JSON document' : 'multiline secret'} value. Press{' '}
-          <Kbd>⌘↵</Kbd> to stage.
-        </DialogDescription>
-      </DialogHeader>
-
-      <div className="space-y-2.5">
-        <div className="flex items-center justify-between text-[11px] text-fg-subtle">
-          <div className="flex items-center gap-2">
-            <span className="tabular-nums">
-              {lineCount} {lineCount === 1 ? 'line' : 'lines'} · {draft.length} chars
-            </span>
-            {jsonValidation ? (
-              jsonValidation.valid ? (
-                <Badge variant="success" className="px-1.5 py-0 text-[10px]">
-                  Valid JSON
-                </Badge>
-              ) : (
-                <Badge variant="danger" className="px-1.5 py-0 text-[10px]">
-                  Invalid JSON
-                </Badge>
-              )
-            ) : null}
-          </div>
-          {target.valueType === 'json' ? (
-            <Button
-              variant="secondary"
-              size="xs"
-              onClick={handleFormatJson}
-              disabled={!jsonValidation?.valid || !draft.trim()}
-            >
-              <Sparkles className="size-3" />
-              Format JSON
-            </Button>
-          ) : null}
-        </div>
-
-        <Textarea
-          autoFocus
-          rows={12}
-          value={draft}
-          onChange={(e) => setDraft(e.target.value)}
-          onKeyDown={(e) => {
-            if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
-              e.preventDefault()
-              handleCommit()
-            }
-          }}
-          className="min-h-[260px] resize-y font-mono text-xs leading-relaxed"
-          placeholder={
-            target.valueType === 'json'
-              ? '{\n  "key": "value"\n}'
-              : 'Paste multiline secret or certificate…'
-          }
-        />
-
-        {jsonValidation && !jsonValidation.valid && jsonValidation.error ? (
-          <p className="font-mono text-[11px] text-danger">{jsonValidation.error}</p>
-        ) : null}
-      </div>
-
-      <DialogFooter>
-        <Button variant="outline" onClick={onClose}>
-          Cancel
-        </Button>
-        <Button
-          variant="default"
-          onClick={handleCommit}
-          disabled={Boolean(jsonValidation && !jsonValidation.valid)}
-        >
-          <Check className="size-3.5" />
-          Stage Value
-        </Button>
-      </DialogFooter>
-    </>
-  )
-}
-
-export function KvMatrixWorkspace({
-  mount,
-  app,
-  search,
-  onSearchChange,
-  onOpenVersions,
-  onOpenPromote,
-  onOpenImport,
-  externalStaged,
-  onConsumeExternalStaged,
-}: KvMatrixWorkspaceProps) {
+export function KvMatrixWorkspace({ mount, app, search, onSearchChange }: KvMatrixWorkspaceProps) {
   const client = useOpenBaoClient()
   const queryClient = useQueryClient()
+  const navigate = useNavigate()
   const searchInputRef = useRef<HTMLInputElement>(null)
-  const scrollContainerRef = useRef<HTMLDivElement>(null)
+  const scrollRef = useRef<HTMLDivElement>(null)
+
+  const tab: MatrixTab = search.tab ?? 'secrets'
 
   const [staged, setStaged] = useState<StagedChanges>({})
+  const [reviewOpen, setReviewOpen] = useState(false)
   const [revealAll, setRevealAll] = useState(false)
+  const [revealOnHover, setRevealOnHover] = useState(false)
   const [revealedCells, setRevealedCells] = useState<Record<string, boolean>>({})
   const [editingCell, setEditingCell] = useState<{ key: string; env: string } | null>(null)
-  const [richEditorTarget, setRichEditorTarget] = useState<RichEditorTarget | null>(null)
-  const [reviewOpen, setReviewOpen] = useState(false)
-  const [addSecretOpen, setAddSecretOpen] = useState(false)
+  const [detailKey, setDetailKey] = useState<string | null>(null)
+  const [detailFocusEnv, setDetailFocusEnv] = useState<string | undefined>(undefined)
+  const [draftOpen, setDraftOpen] = useState(false)
+  const [draftGenerated, setDraftGenerated] = useState<string | null>(null)
+  const [importOpen, setImportOpen] = useState(false)
   const [addEnvOpen, setAddEnvOpen] = useState(false)
-  const [metadataTarget, setMetadataTarget] = useState<MetadataDrawerTarget | null>(null)
-  const [metadataDefaultEnv, setMetadataDefaultEnv] = useState<string | undefined>(undefined)
+  const [deleteAppOpen, setDeleteAppOpen] = useState(false)
+  const [envToDelete, setEnvToDelete] = useState<string | null>(null)
+  const [selectedKeys, setSelectedKeys] = useState<Record<string, boolean>>({})
+  const [hiddenEnvs, setHiddenEnvs] = useState<Record<string, boolean>>({})
+  const [stagedOnly, setStagedOnly] = useState(false)
+  const [sortDesc, setSortDesc] = useState(false)
+  const [histEnv, setHistEnv] = useState<string | undefined>(search.histEnv)
 
-  const [sorting, setSorting] = useState<SortingState>([{ id: 'key', desc: false }])
-  const [columnVisibility, setColumnVisibility] = useState<ColumnVisibilityState>({})
-
-  // Local search input debounced with TanStack Pacer and synced with URL search.q
   const [searchDraft, setSearchDraft] = useState(search.q ?? '')
   const [debouncedQuery] = useDebouncedValue(searchDraft, { wait: 160 })
-
   useEffect(() => {
     const incoming = search.q ?? ''
     setSearchDraft((prev) => (prev === incoming ? prev : incoming))
   }, [search.q])
-
   useEffect(() => {
     const normalized = debouncedQuery.trim() || undefined
     if (normalized !== search.q) {
-      onSearchChange((prev) => {
-        if (prev.q === normalized) return prev
-        return { ...prev, q: normalized }
-      })
+      onSearchChange((prev) => (prev.q === normalized ? prev : { ...prev, q: normalized }))
     }
   }, [debouncedQuery, search.q, onSearchChange])
 
-  // Clear local UI state when switching mount/app
   useEffect(() => {
     setStaged({})
+    setReviewOpen(false)
     setRevealAll(false)
     setRevealedCells({})
     setEditingCell(null)
-    setRichEditorTarget(null)
-    setReviewOpen(false)
-    setColumnVisibility({})
+    setDetailKey(null)
+    setDraftOpen(false)
+    setHiddenEnvs({})
+    setSelectedKeys({})
   }, [mount, app])
 
-  // Sync URL drawer=metadata parameter
   useEffect(() => {
-    if (search.drawer === 'metadata') {
-      if (search.key) {
-        setMetadataTarget({ mode: 'key', key: search.key, inferredType: 'string' })
-      } else {
-        setMetadataTarget({ mode: 'app' })
-      }
-      if (search.env) {
-        setMetadataDefaultEnv(search.env)
-      }
-    }
-  }, [search.drawer, search.key, search.env])
+    if (search.histEnv) setHistEnv(search.histEnv)
+  }, [search.histEnv])
 
-  // 1. Discover sibling environments under `${mount}/${app}`
+  useEffect(() => {
+    if (search.drawer === 'metadata' && search.key) setDetailKey(search.key)
+  }, [search.drawer, search.key])
+
+  // -------------------------------------------------------------- data
   const envListQuery = useQuery(baoQueries.kvList(client, mount, app))
-
   const environments = useMemo(() => {
     const raw = envListQuery.data ?? []
-    const cleaned = raw.map((item) => item.replace(/\/+$/, '')).filter(Boolean)
+    const cleaned = raw.map((i) => i.replace(/\/+$/, '')).filter(Boolean)
     return sortEnvironmentNames([...new Set(cleaned)])
   }, [envListQuery.data])
 
-  // 2. Fetch all environments' secrets & metadata in parallel
-  const secretQueries = useQueries({
+  const secretCombine = useCallback(
+    (results: Array<{ data?: unknown; isPending: boolean; isFetching: boolean }>) => ({
+      pending: results.some((r) => r.isPending),
+      fetching: results.some((r) => r.isFetching),
+      data: results.map((r) => r.data),
+    }),
+    [],
+  )
+  const secretsCombined = useQueries({
     queries: environments.map((env) => ({
       ...baoQueries.kvSecret(client, mount, buildEnvSubPath(app, env)),
-      retry: (failureCount: number, error: Error) => {
-        if (error instanceof OpenBaoError && (error.isNotFound || error.isPermissionDenied)) {
-          return false
-        }
-        return failureCount < 1
-      },
+      retry: (count: number, error: Error) =>
+        error instanceof OpenBaoError && (error.isNotFound || error.isPermissionDenied)
+          ? false
+          : count < 1,
     })),
+    combine: secretCombine,
+  })
+  const metadataCombined = useQueries({
+    queries: environments.map((env) =>
+      baoQueries.kvMetadata(client, mount, buildEnvSubPath(app, env)),
+    ),
+    combine: secretCombine,
   })
 
-  const metadataQueries = useQueries({
-    queries: environments.map((env) => ({
-      ...baoQueries.kvMetadata(client, mount, buildEnvSubPath(app, env)),
-    })),
-  })
-
-  // 3. Batch one /v1/sys/capabilities-self request for all env data & metadata paths
   const capabilityPaths = useMemo(() => {
     const paths: string[] = []
     for (const env of environments) {
@@ -918,150 +254,118 @@ export function KvMatrixWorkspace({
     }
     return paths
   }, [environments, mount, app])
-
   const capabilitiesQuery = useQuery(baoQueries.capabilities(client, capabilityPaths))
 
-  // Build lookup maps per env
-  const { secretsByEnv, versionsByEnv, metadataByEnv, capabilitiesByEnv, isFetchingAny } =
-    useMemo(() => {
-      const nextSecrets: Record<string, Record<string, string>> = {}
-      const nextVersions: Record<string, number> = {}
-      const nextMeta: Record<string, KvMetadata | null | undefined> = {}
-      const nextCaps: Record<string, EnvCapabilities> = {}
-      let fetching = envListQuery.isFetching || capabilitiesQuery.isFetching
+  // Capability lookup must gate the lists too: secrets/metadata can resolve
+  // first, and until sys/capabilities-self lands every cell falls back to
+  // canRead=false ("No read access") even for a root token. Guarded by
+  // capabilityPaths.length because a disabled query stays pending forever.
+  const capabilitiesPending = capabilityPaths.length > 0 && capabilitiesQuery.isPending
+  const isPending =
+    envListQuery.isPending ||
+    secretsCombined.pending ||
+    metadataCombined.pending ||
+    capabilitiesPending
 
-      for (let idx = 0; idx < environments.length; idx++) {
-        const env = environments[idx]
-        if (!env) continue
-        const sQuery = secretQueries[idx]
-        const mQuery = metadataQueries[idx]
-
-        if (sQuery?.isFetching || mQuery?.isFetching) fetching = true
-
-        nextSecrets[env] = normalizeSecretData(sQuery?.data?.data)
-        nextVersions[env] = sQuery?.data?.metadata.version ?? mQuery?.data?.current_version ?? 0
-        nextMeta[env] = mQuery?.data
-
-        nextCaps[env] = parseEnvCapabilities(capabilitiesQuery.data, mount, app, env)
-      }
-
-      return {
-        secretsByEnv: nextSecrets,
-        versionsByEnv: nextVersions,
-        metadataByEnv: nextMeta,
-        capabilitiesByEnv: nextCaps,
-        isFetchingAny: fetching,
-      }
-    }, [
-      environments,
-      secretQueries,
-      metadataQueries,
-      capabilitiesQuery.data,
-      capabilitiesQuery.isFetching,
-      envListQuery.isFetching,
-      mount,
-      app,
-    ])
-
-  // Consume externalStaged changes (e.g. from Promote or Import wizards)
-  useEffect(() => {
-    if (!externalStaged) return
-    const incomingSummary = countStagedChanges(externalStaged)
-    if (incomingSummary.totalEdits > 0) {
-      setStaged((prev) => mergeStagedChanges(prev, externalStaged, secretsByEnv))
-      toast.success(
-        `Staged ${incomingSummary.totalEdits} ${incomingSummary.totalEdits === 1 ? 'change' : 'changes'} into the matrix`,
-      )
+  const { secretsByEnv, versionsByEnv, metadataByEnv, capabilitiesByEnv } = useMemo(() => {
+    const secrets: Record<string, Record<string, string>> = {}
+    const versions: Record<string, number> = {}
+    const meta: Record<string, KvMetadata | null | undefined> = {}
+    const caps: Record<string, EnvCapabilities> = {}
+    environments.forEach((env, i) => {
+      const s = secretsCombined.data[i] as
+        { data?: Record<string, unknown>; metadata?: { version: number } } | undefined
+      secrets[env] = normalizeSecretData(s?.data)
+      meta[env] = metadataCombined.data[i] as KvMetadata | null | undefined
+      versions[env] = s?.metadata?.version ?? meta[env]?.current_version ?? 0
+      const parsedCaps = parseEnvCapabilities(capabilitiesQuery.data, mount, app, env)
+      // If the capabilities call failed but the secret read succeeded, the
+      // token demonstrably can read this env — don't claim otherwise.
+      if (capabilitiesQuery.data === undefined && s !== undefined) parsedCaps.canRead = true
+      caps[env] = parsedCaps
+    })
+    return {
+      secretsByEnv: secrets,
+      versionsByEnv: versions,
+      metadataByEnv: meta,
+      capabilitiesByEnv: caps,
     }
-    onConsumeExternalStaged?.()
-  }, [externalStaged, secretsByEnv, onConsumeExternalStaged])
+  }, [
+    environments,
+    secretsCombined.data,
+    metadataCombined.data,
+    capabilitiesQuery.data,
+    mount,
+    app,
+  ])
 
-  // Build matrix rows & derived stats
+  const orderedEnvs = useMemo(
+    () => readEnvOrder(environments, metadataByEnv),
+    [environments, metadataByEnv],
+  )
+  const visibleEnvs = orderedEnvs.filter((e) => !hiddenEnvs[e])
+
   const allRows = useMemo(
     () =>
       buildMatrixRows({
-        environments,
+        environments: orderedEnvs,
         secretsByEnv,
         versionsByEnv,
         metadataByEnv,
         staged,
       }),
-    [environments, secretsByEnv, versionsByEnv, metadataByEnv, staged],
+    [orderedEnvs, secretsByEnv, versionsByEnv, metadataByEnv, staged],
   )
-
   const appMetadata = useMemo(
-    () => extractAppMetadata(environments, metadataByEnv),
-    [environments, metadataByEnv],
+    () => extractAppMetadata(orderedEnvs, metadataByEnv),
+    [orderedEnvs, metadataByEnv],
   )
-
-  const existingKeysSet = useMemo(() => new Set(allRows.map((r) => r.key)), [allRows])
-
-  const { differsCount, missingCount, allTags } = useMemo(() => {
-    let differs = 0
-    let missing = 0
-    const tagSet = new Set<string>()
-    for (const row of allRows) {
-      if (row.diffStatus === 'differs') differs += 1
-      if (row.diffStatus === 'missing') missing += 1
-      for (const tag of row.tags) tagSet.add(tag)
-    }
-    return {
-      differsCount: differs,
-      missingCount: missing,
-      allTags: [...tagSet].sort((a, b) => a.localeCompare(b)),
-    }
+  const stagedSummary = useMemo(() => countStagedChanges(staged), [staged])
+  const allTags = useMemo(() => {
+    const set = new Set<string>()
+    for (const r of allRows) for (const t of r.tags) set.add(t)
+    return [...set].sort()
   }, [allRows])
 
-  const stagedSummary = useMemo(() => countStagedChanges(staged), [staged])
+  // -------------------------------------------------------------- navigation helpers
+  const setTab = useCallback(
+    (next: MatrixTab, extra?: Partial<MatrixSearch>) => {
+      onSearchChange((prev) => ({ ...prev, tab: next, histEnv: undefined, ...extra }))
+    },
+    [onSearchChange],
+  )
+  const scope = search.path ?? ''
+  const goHistory = useCallback(
+    (env: string, version?: number) => {
+      setHistEnv(env)
+      setTab('history', {
+        histEnv: env,
+        ...(version ? { vA: version > 1 ? version - 1 : version, vB: version } : {}),
+      })
+    },
+    [setTab],
+  )
 
-  // Stage mutations
-  const handleStageCell = useCallback(
+  // -------------------------------------------------------------- staging
+  const stageCell = useCallback(
     (env: string, key: string, value: string | null) => {
       setStaged((prev) => setStagedCellValue(prev, env, key, value, secretsByEnv[env]?.[key]))
     },
     [secretsByEnv],
   )
-
-  const handleRevertCell = useCallback((env: string, key: string) => {
+  const revertCell = useCallback((env: string, key: string) => {
     setStaged((prev) => {
       const envMap = prev[env]
       if (!envMap || !(key in envMap)) return prev
-      const nextEnvMap = { ...envMap }
-      delete nextEnvMap[key]
+      const nextMap = { ...envMap }
+      delete nextMap[key]
       const next: StagedChanges = { ...prev }
-      if (Object.keys(nextEnvMap).length === 0) {
-        delete next[env]
-      } else {
-        next[env] = nextEnvMap
-      }
+      if (Object.keys(nextMap).length === 0) delete next[env]
+      else next[env] = nextMap
       return next
     })
   }, [])
-
-  const handleDeleteKeyAcrossEnvs = useCallback(
-    (row: SecretMatrixRow) => {
-      const targetEnvs = environments.filter(
-        (env) => capabilitiesByEnv[env]?.canWrite && row.cells[env]?.exists,
-      )
-      if (targetEnvs.length === 0) {
-        toast.info(`No writable environments contain ${row.key}`)
-        return
-      }
-      setStaged((prev) => {
-        let next = prev
-        for (const env of targetEnvs) {
-          next = setStagedCellValue(next, env, row.key, null, secretsByEnv[env]?.[row.key])
-        }
-        return next
-      })
-      toast.info(
-        `Staged deletion of ${row.key} across ${targetEnvs.length} ${targetEnvs.length === 1 ? 'environment' : 'environments'}`,
-      )
-    },
-    [environments, capabilitiesByEnv, secretsByEnv],
-  )
-
-  const handleDiscardEnv = useCallback((env: string) => {
+  const discardEnv = useCallback((env: string) => {
     setStaged((prev) => {
       if (!(env in prev)) return prev
       const next = { ...prev }
@@ -1069,20 +373,24 @@ export function KvMatrixWorkspace({
       return next
     })
   }, [])
-
-  const handleEnvCommitted = useCallback(
+  const invalidateEnv = useCallback(
     async (env: string) => {
-      handleDiscardEnv(env)
       const subPath = buildEnvSubPath(app, env)
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: baoQueryKeys.kvSecret(mount, subPath) }),
         queryClient.invalidateQueries({ queryKey: baoQueryKeys.kvMetadata(mount, subPath) }),
       ])
     },
-    [handleDiscardEnv, queryClient, mount, app],
+    [queryClient, mount, app],
   )
-
-  const handleReloadLatest = useCallback(
+  const onEnvCommitted = useCallback(
+    async (env: string) => {
+      discardEnv(env)
+      await invalidateEnv(env)
+    },
+    [discardEnv, invalidateEnv],
+  )
+  const reloadLatest = useCallback(
     async (env: string) => {
       const subPath = buildEnvSubPath(app, env)
       try {
@@ -1091,1133 +399,487 @@ export function KvMatrixWorkspace({
           staleTime: 0,
         })
         await queryClient.invalidateQueries({ queryKey: baoQueryKeys.kvMetadata(mount, subPath) })
-        return {
-          secrets: normalizeSecretData(fresh.data),
-          version: fresh.metadata.version,
-        }
+        return { secrets: normalizeSecretData(fresh.data), version: fresh.metadata.version }
       } catch {
         return null
       }
     },
     [client, queryClient, mount, app],
   )
-
-  const handleRefreshAll = useCallback(async () => {
+  const refreshAll = useCallback(async () => {
     await queryClient.invalidateQueries({ queryKey: baoQueryKeys.kvList(mount, app) })
-    await Promise.all(
-      environments.flatMap((env) => {
-        const subPath = buildEnvSubPath(app, env)
-        return [
-          queryClient.invalidateQueries({ queryKey: baoQueryKeys.kvSecret(mount, subPath) }),
-          queryClient.invalidateQueries({ queryKey: baoQueryKeys.kvMetadata(mount, subPath) }),
-        ]
-      }),
-    )
-    toast.success('Refreshed environments from OpenBao')
-  }, [queryClient, mount, app, environments])
+    await Promise.all(orderedEnvs.map(invalidateEnv))
+    toast.success('Refreshed from OpenBao')
+  }, [queryClient, mount, app, orderedEnvs, invalidateEnv])
 
-  const handleExportEnv = useCallback(
-    async (env: string, format: ExportFormat, mode: 'copy' | 'download') => {
-      const effectiveSecrets: Record<string, string> = {}
+  const exportEnv = useCallback(
+    async (
+      env: string,
+      format: ExportFormat,
+      mode: 'copy' | 'download',
+      keysFilter?: Set<string>,
+    ) => {
+      const effective: Record<string, string> = {}
       for (const row of allRows) {
+        if (keysFilter && !keysFilter.has(row.key)) continue
         const cell = row.cells[env]
-        if (cell?.exists && cell.effectiveValue !== undefined) {
-          effectiveSecrets[row.key] = cell.effectiveValue
-        }
+        if (cell?.exists && cell.effectiveValue !== undefined)
+          effective[row.key] = cell.effectiveValue
       }
-      const serialized = serializeSecrets(effectiveSecrets, format)
+      const serialized = serializeSecrets(effective, format)
       if (mode === 'copy') {
         try {
           await navigator.clipboard.writeText(serialized)
-          toast.success(`Copied ${env} secrets as ${format.toUpperCase()}`)
+          toast.success(`Copied ${env} as ${format}`)
         } catch {
           toast.error('Clipboard access denied')
         }
       } else {
         const ext = format === 'json' ? 'json' : format === 'shell' ? 'sh' : 'env'
-        const mime =
-          format === 'json'
-            ? 'application/json'
-            : format === 'shell'
-              ? 'text/x-shellscript'
-              : 'text/plain'
-        downloadTextFile(`${app}-${env}.${ext}`, serialized, mime)
-        toast.success(`Downloaded ${app}-${env}.${ext}`)
+        const mime = format === 'json' ? 'application/json' : 'text/plain'
+        downloadText(`${app}-${env}.${ext}`, serialized, mime)
       }
     },
     [allRows, app],
   )
 
-  const toggleRevealAll = useCallback(() => {
-    setRevealAll((prev) => {
-      const next = !prev
-      toast.info(next ? 'Revealed all secret values' : 'Masked all secret values')
-      return next
-    })
-    setRevealedCells({})
-  }, [])
+  const deleteKeyAcross = useCallback(
+    (row: SecretMatrixRow) => {
+      const targets = orderedEnvs.filter(
+        (env) => capabilitiesByEnv[env]?.canWrite && row.cells[env]?.exists,
+      )
+      if (targets.length === 0) {
+        toast.info(`No writable environment contains ${row.key}`)
+        return
+      }
+      for (const env of targets) stageCell(env, row.key, null)
+      toast.info(`Staged deletion of ${row.key} in ${targets.join(', ')}`)
+    },
+    [orderedEnvs, capabilitiesByEnv, stageCell],
+  )
 
-  // Hotkeys via TanStack Hotkeys
+  // -------------------------------------------------------------- hotkeys
   useHotkey('/', () => {
     searchInputRef.current?.focus()
     searchInputRef.current?.select()
   })
-
   useHotkey('Mod+Shift+R', () => {
-    toggleRevealAll()
+    setRevealAll((v) => !v)
+    setRevealedCells({})
   })
-
   useHotkey('Mod+N', () => {
-    setAddSecretOpen(true)
+    if (tab === 'secrets' && visibleEnvs.length > 0) setDraftOpen(true)
+  })
+  useHotkey('Mod+I', () => setImportOpen(true))
+  useHotkey('Mod+S', (e) => {
+    e.preventDefault()
+    if (stagedSummary.totalEdits > 0) setReviewOpen(true)
+    else toast.info('No staged changes to commit')
   })
 
-  useHotkey('Mod+I', () => {
-    onOpenImport({
-      environments: [...environments],
-      secretsByEnv,
-      versionsByEnv,
-      capabilitiesByEnv,
-      defaultEnv: environments.find((env) => capabilitiesByEnv[env]?.canWrite) ?? environments[0],
-    })
-  })
-
-  useHotkey('Mod+S', (event) => {
-    event.preventDefault()
-    if (stagedSummary.totalEdits > 0) {
-      setReviewOpen(true)
-    } else {
-      toast.info('No staged changes to commit')
-    }
-  })
-
-  // Table filter & column definitions (TanStack Table v9.3.1)
-  const columnFilters = useMemo<ColumnFiltersState>(() => {
-    const activeDiff = search.diff && search.diff !== 'all' ? search.diff : undefined
-    const activeTag = search.tag || undefined
-    if (!activeDiff && !activeTag) return []
-    const criteria: KeyFilterCriteria = { diff: activeDiff, tag: activeTag }
-    return [{ id: 'key', value: criteria }]
-  }, [search.diff, search.tag])
-
-  const columns = useMemo<ColumnDef<typeof matrixFeatures, SecretMatrixRow, unknown>[]>(() => {
-    const keyColumn = columnHelper.accessor('key', {
-      id: 'key',
-      enableHiding: false,
-      enableSorting: true,
-      sortFn: 'alphanumeric',
-      filterFn: (row, _columnId, filterValue: unknown) => {
-        const criteria = filterValue as KeyFilterCriteria | undefined
-        if (!criteria) return true
-        if (criteria.diff && criteria.diff !== 'all' && row.original.diffStatus !== criteria.diff) {
-          return false
+  // -------------------------------------------------------------- filtering / display rows
+  const filteredRows = useMemo(() => {
+    const q = (search.q ?? '').trim().toLowerCase()
+    const revealValues = revealAll || Object.values(revealedCells).some(Boolean)
+    let out = allRows.filter((row) => {
+      if (scope) {
+        if (!row.key.startsWith(`${scope}/`)) return false
+      }
+      if (search.diff === 'differs' && row.diffStatus !== 'differs') return false
+      if (search.diff === 'missing' && row.diffStatus !== 'missing') return false
+      if (search.tag && !row.tags.includes(search.tag)) return false
+      if (stagedOnly && !orderedEnvs.some((env) => row.cells[env]?.isDirty)) return false
+      if (!q) return true
+      if (row.key.toLowerCase().includes(q)) return true
+      if (row.description.toLowerCase().includes(q)) return true
+      if (row.tags.some((t) => t.toLowerCase().includes(q))) return true
+      if (revealValues) {
+        for (const env of orderedEnvs) {
+          if (row.cells[env]?.effectiveValue?.toLowerCase().includes(q)) return true
         }
-        if (criteria.tag && !row.original.tags.includes(criteria.tag)) {
-          return false
-        }
-        return true
-      },
-      header: ({ column }) => {
-        const sorted = column.getIsSorted()
-        return (
-          <div className="flex items-center justify-between gap-2 px-3.5 py-2.5">
-            <button
-              type="button"
-              onClick={column.getToggleSortingHandler()}
-              className="inline-flex cursor-pointer items-center gap-1.5 text-xs font-semibold tracking-wide text-fg uppercase transition-colors hover:text-accent"
-            >
-              <KeyRound className="size-3.5 text-fg-subtle" />
-              <span>Secret Key</span>
-              {sorted === 'asc' ? (
-                <ArrowUp className="size-3 text-accent" />
-              ) : sorted === 'desc' ? (
-                <ArrowDown className="size-3 text-accent" />
-              ) : (
-                <ArrowUpDown className="size-3 text-fg-subtle opacity-60" />
-              )}
-            </button>
-            <span className="font-mono text-[11px] text-fg-subtle tabular-nums">
-              {allRows.length} {allRows.length === 1 ? 'key' : 'keys'}
-            </span>
-          </div>
-        )
-      },
-      cell: ({ row }) => {
-        const item = row.original
-        const hasAnyWritablePresence = environments.some(
-          (env) => capabilitiesByEnv[env]?.canWrite && item.cells[env]?.exists,
-        )
-        return (
-          <div className="group/key flex h-full items-center justify-between gap-2 px-3.5 py-2">
-            <div className="min-w-0 flex-1 space-y-1">
-              <div className="flex items-center gap-1.5">
-                <span
-                  className={cn(
-                    'size-1.5 shrink-0 rounded-full',
-                    item.diffStatus === 'missing'
-                      ? 'bg-danger'
-                      : item.diffStatus === 'differs'
-                        ? 'bg-warning'
-                        : 'bg-success/80',
-                  )}
-                  title={
-                    item.diffStatus === 'missing'
-                      ? 'Missing in one or more environments'
-                      : item.diffStatus === 'differs'
-                        ? 'Values differ across environments'
-                        : 'Synced across all environments'
-                  }
-                />
-                <span className="truncate font-mono text-xs font-semibold text-fg" title={item.key}>
-                  {item.key}
-                </span>
-                <ValueTypePill valueType={item.valueType} />
-                {item.diffStatus === 'differs' ? (
-                  <Badge variant="warning" className="px-1.5 py-0 text-[9px]">
-                    Differs
-                  </Badge>
-                ) : item.diffStatus === 'missing' ? (
-                  <Badge variant="danger" className="px-1.5 py-0 text-[9px]">
-                    Missing
-                  </Badge>
-                ) : null}
-              </div>
-
-              {item.description || item.tags.length > 0 ? (
-                <div className="flex flex-wrap items-center gap-1.5">
-                  {item.description ? (
-                    <span
-                      className="max-w-[175px] truncate text-[11px] text-fg-subtle"
-                      title={item.description}
-                    >
-                      {item.description}
-                    </span>
-                  ) : null}
-                  {item.tags.slice(0, 3).map((tag) => (
-                    <button
-                      key={tag}
-                      type="button"
-                      onClick={() =>
-                        onSearchChange((prev) => ({
-                          ...prev,
-                          tag: prev.tag === tag ? undefined : tag,
-                        }))
-                      }
-                      className={cn(
-                        'cursor-pointer rounded border px-1 py-0 text-[9px] font-medium transition-colors',
-                        search.tag === tag
-                          ? 'border-accent/50 bg-accent-soft text-accent'
-                          : 'border-hairline bg-surface-elevated/80 text-fg-muted hover:border-hairline-strong hover:text-fg',
-                      )}
-                    >
-                      #{tag}
-                    </button>
-                  ))}
-                  {item.tags.length > 3 ? (
-                    <span className="text-[9px] text-fg-subtle">+{item.tags.length - 3}</span>
-                  ) : null}
-                </div>
-              ) : null}
-            </div>
-
-            <div className="flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity group-hover/key:opacity-100 focus-within:opacity-100">
-              <Tooltip>
-                <TooltipTrigger
-                  render={
-                    <Button
-                      variant="ghost"
-                      size="icon-sm"
-                      onClick={() => {
-                        void navigator.clipboard.writeText(item.key).then(
-                          () => toast.success(`Copied key "${item.key}"`),
-                          () => toast.error('Clipboard access denied'),
-                        )
-                      }}
-                      className="size-6 text-fg-subtle hover:text-fg"
-                    />
-                  }
-                >
-                  <Copy className="size-3" />
-                </TooltipTrigger>
-                <TooltipContent>Copy key name</TooltipContent>
-              </Tooltip>
-
-              <Tooltip>
-                <TooltipTrigger
-                  render={
-                    <Button
-                      variant="ghost"
-                      size="icon-sm"
-                      onClick={() => {
-                        setMetadataDefaultEnv(undefined)
-                        setMetadataTarget({
-                          mode: 'key',
-                          key: item.key,
-                          inferredType: item.valueType,
-                        })
-                      }}
-                      className="size-6 text-fg-subtle hover:text-accent"
-                    />
-                  }
-                >
-                  <Tag className="size-3" />
-                </TooltipTrigger>
-                <TooltipContent>Edit description, tags &amp; type</TooltipContent>
-              </Tooltip>
-
-              {hasAnyWritablePresence ? (
-                <Tooltip>
-                  <TooltipTrigger
-                    render={
-                      <Button
-                        variant="ghost"
-                        size="icon-sm"
-                        onClick={() => handleDeleteKeyAcrossEnvs(item)}
-                        className="size-6 text-fg-subtle hover:text-danger"
-                      />
-                    }
-                  >
-                    <Trash2 className="size-3" />
-                  </TooltipTrigger>
-                  <TooltipContent>Stage delete across writable envs</TooltipContent>
-                </Tooltip>
-              ) : null}
-            </div>
-          </div>
-        )
-      },
+      }
+      return false
     })
-
-    const envColumns = environments.map((env) =>
-      columnHelper.display({
-        id: `env:${env}`,
-        enableHiding: true,
-        header: () => {
-          const tone = envToneClass(env)
-          const version = versionsByEnv[env] ?? 0
-          const caps = capabilitiesByEnv[env] ?? {
-            canRead: false,
-            canWrite: false,
-            canWriteMeta: false,
-            canDelete: false,
-          }
-          const envStagedCount = Object.keys(staged[env] ?? {}).length
-          const subPath = buildEnvSubPath(app, env)
-
-          return (
-            <div className="relative flex h-full items-center justify-between gap-2 px-3 py-2.5">
-              <div className={cn('absolute inset-x-0 top-0 h-[2px]', tone.dot)} />
-              <div className="flex min-w-0 items-center gap-1.5">
-                <span className={cn('size-2 shrink-0 rounded-full', tone.dot)} />
-                <span className="truncate text-xs font-semibold text-fg">{env}</span>
-                <span className="rounded border border-hairline bg-canvas/70 px-1.5 py-0 font-mono text-[10px] font-medium text-fg-muted tabular-nums">
-                  v{version}
-                </span>
-                {!caps.canRead ? (
-                  <Badge variant="danger" className="gap-0.5 px-1.5 py-0 text-[9px]">
-                    <Lock className="size-2.5" />
-                    Denied
-                  </Badge>
-                ) : !caps.canWrite ? (
-                  <Badge variant="secondary" className="gap-0.5 px-1.5 py-0 text-[9px]">
-                    <Lock className="size-2.5" />
-                    RO
-                  </Badge>
-                ) : null}
-                {envStagedCount > 0 ? (
-                  <Badge variant="default" className="px-1.5 py-0 text-[9px] tabular-nums">
-                    {envStagedCount} staged
-                  </Badge>
-                ) : null}
-              </div>
-
-              <DropdownMenu>
-                <DropdownMenuTrigger
-                  aria-label={`${env} actions`}
-                  className="inline-flex size-6.5 cursor-pointer items-center justify-center rounded-md text-fg-muted transition-colors hover:bg-surface-hover hover:text-fg focus-visible:ring-2 focus-visible:ring-accent/60 focus-visible:outline-none"
-                >
-                  <MoreHorizontal className="size-3.5" />
-                </DropdownMenuTrigger>
-                <DropdownMenuContent align="end" className="min-w-52">
-                  <DropdownMenuGroup>
-                    <DropdownMenuLabel>{env} actions</DropdownMenuLabel>
-                    <DropdownMenuItem onClick={() => onOpenVersions({ env, path: subPath })}>
-                      <History className="size-3.5 text-fg-muted" />
-                      Version History (v{version})
-                    </DropdownMenuItem>
-                    <DropdownMenuItem
-                      onClick={() =>
-                        onOpenPromote({
-                          environments: [...environments],
-                          secretsByEnv,
-                          versionsByEnv,
-                          capabilitiesByEnv,
-                          defaultSourceEnv: env,
-                        })
-                      }
-                      disabled={environments.length < 2}
-                    >
-                      <ArrowUpRight className="size-3.5 text-fg-muted" />
-                      Promote from {env}…
-                    </DropdownMenuItem>
-                    <DropdownMenuItem
-                      onClick={() =>
-                        onOpenImport({
-                          environments: [...environments],
-                          secretsByEnv,
-                          versionsByEnv,
-                          capabilitiesByEnv,
-                          defaultEnv: env,
-                        })
-                      }
-                      disabled={!caps.canWrite}
-                    >
-                      <Upload className="size-3.5 text-fg-muted" />
-                      Import into {env}…
-                    </DropdownMenuItem>
-                    <DropdownMenuItem
-                      onClick={() => {
-                        setMetadataDefaultEnv(env)
-                        setMetadataTarget({ mode: 'app' })
-                      }}
-                    >
-                      <Tag className="size-3.5 text-fg-muted" />
-                      Environment Metadata…
-                    </DropdownMenuItem>
-                  </DropdownMenuGroup>
-
-                  <DropdownMenuSeparator />
-
-                  <DropdownMenuGroup>
-                    <DropdownMenuLabel>Copy Secrets</DropdownMenuLabel>
-                    <DropdownMenuItem
-                      disabled={!caps.canRead}
-                      onClick={() => void handleExportEnv(env, 'dotenv', 'copy')}
-                    >
-                      <FileText className="size-3.5 text-fg-muted" />
-                      Copy as .env
-                    </DropdownMenuItem>
-                    <DropdownMenuItem
-                      disabled={!caps.canRead}
-                      onClick={() => void handleExportEnv(env, 'json', 'copy')}
-                    >
-                      <FileJson className="size-3.5 text-fg-muted" />
-                      Copy as JSON
-                    </DropdownMenuItem>
-                    <DropdownMenuItem
-                      disabled={!caps.canRead}
-                      onClick={() => void handleExportEnv(env, 'shell', 'copy')}
-                    >
-                      <Terminal className="size-3.5 text-fg-muted" />
-                      Copy as Shell exports
-                    </DropdownMenuItem>
-                  </DropdownMenuGroup>
-
-                  <DropdownMenuSeparator />
-
-                  <DropdownMenuGroup>
-                    <DropdownMenuLabel>Download</DropdownMenuLabel>
-                    <DropdownMenuItem
-                      disabled={!caps.canRead}
-                      onClick={() => void handleExportEnv(env, 'dotenv', 'download')}
-                    >
-                      <Download className="size-3.5 text-fg-muted" />
-                      Download .env
-                    </DropdownMenuItem>
-                    <DropdownMenuItem
-                      disabled={!caps.canRead}
-                      onClick={() => void handleExportEnv(env, 'json', 'download')}
-                    >
-                      <Download className="size-3.5 text-fg-muted" />
-                      Download .json
-                    </DropdownMenuItem>
-                    <DropdownMenuItem
-                      disabled={!caps.canRead}
-                      onClick={() => void handleExportEnv(env, 'shell', 'download')}
-                    >
-                      <Download className="size-3.5 text-fg-muted" />
-                      Download .sh
-                    </DropdownMenuItem>
-                  </DropdownMenuGroup>
-                </DropdownMenuContent>
-              </DropdownMenu>
-            </div>
-          )
-        },
-        cell: ({ row }) => {
-          const item = row.original
-          const cellState = item.cells[env]
-          if (!cellState) return null
-          const caps = capabilitiesByEnv[env] ?? {
-            canRead: false,
-            canWrite: false,
-            canWriteMeta: false,
-            canDelete: false,
-          }
-          const cellKey = `${env}:${item.key}`
-          const isRevealed = revealedCells[cellKey] ?? revealAll
-          const isEditing = editingCell?.env === env && editingCell.key === item.key
-
-          return (
-            <MatrixCell
-              row={item}
-              env={env}
-              cell={cellState}
-              capabilities={caps}
-              environments={environments}
-              isRevealed={isRevealed}
-              isEditing={isEditing}
-              onToggleReveal={() =>
-                setRevealedCells((prev) => ({
-                  ...prev,
-                  [cellKey]: !(prev[cellKey] ?? revealAll),
-                }))
-              }
-              onStartEdit={() => setEditingCell({ env, key: item.key })}
-              onCancelEdit={() => setEditingCell(null)}
-              onStageValue={(val) => handleStageCell(env, item.key, val)}
-              onRevertCell={() => handleRevertCell(env, item.key)}
-              onOpenRichEditor={(initialValue) =>
-                setRichEditorTarget({
-                  env,
-                  key: item.key,
-                  valueType: item.valueType,
-                  initialValue,
-                })
-              }
-            />
-          )
-        },
-      }),
+    const sorted = [...out].sort((a, b) =>
+      sortDesc ? b.key.localeCompare(a.key) : a.key.localeCompare(b.key),
     )
-
-    return [keyColumn, ...envColumns] as ColumnDef<
-      typeof matrixFeatures,
-      SecretMatrixRow,
-      unknown
-    >[]
+    return sorted
   }, [
-    allRows.length,
-    environments,
-    versionsByEnv,
-    capabilitiesByEnv,
-    staged,
-    app,
+    allRows,
+    scope,
+    search.diff,
     search.tag,
+    search.q,
+    stagedOnly,
+    orderedEnvs,
+    sortDesc,
     revealAll,
     revealedCells,
-    editingCell,
-    secretsByEnv,
-    onSearchChange,
-    onOpenVersions,
-    onOpenPromote,
-    onOpenImport,
-    handleDeleteKeyAcrossEnvs,
-    handleExportEnv,
-    handleStageCell,
-    handleRevertCell,
   ])
 
-  const table = useTable({
-    features: matrixFeatures,
-    data: allRows,
-    columns,
-    state: {
-      globalFilter: debouncedQuery,
-      columnFilters,
-      sorting,
-      columnVisibility,
-    },
-    onSortingChange: setSorting,
-    onColumnVisibilityChange: setColumnVisibility,
-    globalFilterFn: (row, _columnId, filterValue: unknown) => {
-      const q = typeof filterValue === 'string' ? filterValue.trim().toLowerCase() : ''
-      if (!q) return true
-      const orig = row.original
-      if (orig.key.toLowerCase().includes(q)) return true
-      if (orig.description.toLowerCase().includes(q)) return true
-      if (orig.tags.some((t) => t.toLowerCase().includes(q))) return true
-      return false
-    },
-    getRowId: (row) => row.key,
-  })
-
-  const rows = table.getRowModel().rows
-  const visibleLeafColumns = table.getVisibleLeafColumns()
-  const visibleEnvColumnsCount = Math.max(0, visibleLeafColumns.length - 1)
-
-  const gridTemplateColumns = useMemo(() => {
-    if (visibleEnvColumnsCount === 0) return 'minmax(300px, 1fr)'
-    return `300px repeat(${visibleEnvColumnsCount}, minmax(260px, 1fr))`
-  }, [visibleEnvColumnsCount])
-
-  const minTableWidth = 300 + visibleEnvColumnsCount * 260
-
-  const rowVirtualizer = useVirtualizer({
-    count: rows.length,
-    getScrollElement: () => scrollContainerRef.current,
-    estimateSize: () => 64,
-    overscan: 10,
-  })
-
-  const virtualRows = rowVirtualizer.getVirtualItems()
-  const activeDiffFilter = search.diff ?? 'all'
-  const hasActiveFilters = Boolean(searchDraft.trim() || activeDiffFilter !== 'all' || search.tag)
-
-  const isInitialLoading = envListQuery.isLoading
-
-  const handleCloseMetadataDrawer = (open: boolean) => {
-    if (!open) {
-      setMetadataTarget(null)
-      if (search.drawer === 'metadata') {
-        onSearchChange((prev) => ({ ...prev, drawer: undefined, key: undefined }))
+  const displayItems = useMemo<DisplayItem[]>(() => {
+    const prefix = scope ? `${scope}/` : ''
+    const folders = new Map<string, { keys: number; subs: Set<string> }>()
+    const items: DisplayItem[] = []
+    for (const row of filteredRows) {
+      const local = prefix ? row.key.slice(prefix.length) : row.key
+      const slash = local.indexOf('/')
+      if (slash > 0) {
+        const name = local.slice(0, slash)
+        const rest = local.slice(slash + 1)
+        const entry = folders.get(name) ?? { keys: 0, subs: new Set<string>() }
+        entry.keys += 1
+        const subSlash = rest.indexOf('/')
+        entry.subs.add(subSlash > 0 ? rest.slice(0, subSlash) : rest)
+        folders.set(name, entry)
+      } else {
+        items.push({ kind: 'key', id: row.key, row })
       }
     }
+    for (const [name, entry] of folders) {
+      items.push({
+        kind: 'folder',
+        id: `folder:${prefix}${name}`,
+        name,
+        fullPath: `${prefix}${name}`,
+        keyCount: entry.keys,
+        folderCount: entry.subs.size,
+      })
+    }
+    items.sort((a, b) => {
+      if (a.kind !== b.kind) return a.kind === 'folder' ? -1 : 1
+      const an = a.kind === 'folder' ? a.name : a.row.key
+      const bn = b.kind === 'folder' ? b.name : b.row.key
+      return sortDesc ? bn.localeCompare(an) : an.localeCompare(bn)
+    })
+    return items
+  }, [filteredRows, scope, sortDesc])
+
+  const selectedKeyList = Object.keys(selectedKeys).filter((k) => selectedKeys[k])
+  const detailRow = detailKey ? allRows.find((r) => r.key === detailKey) : undefined
+
+  const rowVirtualizer = useVirtualizer({
+    count: displayItems.length,
+    getScrollElement: () => scrollRef.current,
+    estimateSize: () => 40,
+    overscan: 12,
+  })
+
+  const gridTemplate = `48px var(--key-col) repeat(${visibleEnvs.length}, minmax(220px, 1fr))`
+  const minWidth = `calc(var(--key-col) + ${48 + visibleEnvs.length * 220}px)`
+
+  const deleteApplication = async () => {
+    for (const env of orderedEnvs) {
+      await client.deleteKvMetadata(mount, buildEnvSubPath(app, env))
+    }
+    await queryClient.invalidateQueries({ queryKey: baoQueryKeys.kvList(mount, app) })
+    toast.success(`Deleted ${app}`)
+    setDeleteAppOpen(false)
+    void navigate({ to: '/' })
   }
+
+  const deleteEnvConfirmed = async () => {
+    if (!envToDelete) return
+    await client.deleteKvMetadata(mount, buildEnvSubPath(app, envToDelete))
+    await queryClient.invalidateQueries({ queryKey: baoQueryKeys.kvList(mount, app) })
+    toast.success(`Deleted ${envToDelete}`)
+    setEnvToDelete(null)
+  }
+
+  const descriptionLine = [
+    appMetadata.description || null,
+    appMetadata.owner ? `Owner ${appMetadata.owner}` : null,
+  ]
+    .filter(Boolean)
+    .join(' · ')
 
   return (
     <TooltipProvider delay={250}>
-      <div className="flex h-full min-h-0 flex-col gap-4 pb-20">
-        {/* Top Workspace Header */}
-        <div className="flex flex-col gap-3 rounded-2xl border border-hairline bg-surface/85 p-4 shadow-xs">
-          <div className="flex flex-wrap items-start justify-between gap-3">
-            <div className="min-w-0 space-y-1.5">
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="rounded-md border border-hairline bg-canvas/80 px-2 py-0.5 font-mono text-[11px] font-medium text-fg-muted">
-                  {mount}
-                </span>
-                <span className="text-fg-subtle">/</span>
-                <h1 className="truncate font-mono text-lg font-semibold tracking-tight text-fg">
-                  {app}
-                </h1>
-                <Badge variant="secondary" className="tabular-nums">
-                  {environments.length} {environments.length === 1 ? 'env' : 'envs'}
-                </Badge>
-                <Badge variant="secondary" className="tabular-nums">
-                  {allRows.length} {allRows.length === 1 ? 'key' : 'keys'}
-                </Badge>
+      <PageWide className="pb-24">
+        <PageHeader
+          context={`${mount} /`}
+          title={app}
+          description={
+            descriptionLine ? (
+              <span style={{ hyphens: 'none' }}>
+                {appMetadata.description}
+                {appMetadata.description && appMetadata.owner ? ' · ' : ''}
                 {appMetadata.owner ? (
-                  <Badge variant="outline" className="text-fg-muted">
-                    Owner: {appMetadata.owner}
-                  </Badge>
+                  <>
+                    Owner <span className="whitespace-nowrap">{appMetadata.owner}</span>
+                  </>
                 ) : null}
-              </div>
-
-              <div className="flex flex-wrap items-center gap-2 text-xs text-fg-muted">
-                {appMetadata.description ? (
-                  <span>{appMetadata.description}</span>
-                ) : (
-                  <span className="text-fg-subtle">
-                    Multi-environment KV v2 secret matrix with atomic check-and-set commits.
-                  </span>
-                )}
-                {appMetadata.tags.map((tag) => (
-                  <Badge key={tag} variant="default" className="px-1.5 py-0 text-[10px]">
-                    #{tag}
-                  </Badge>
-                ))}
-                <button
-                  type="button"
-                  onClick={() => {
-                    setMetadataDefaultEnv(undefined)
-                    setMetadataTarget({ mode: 'app' })
-                  }}
-                  className="inline-flex cursor-pointer items-center gap-1 text-[11px] font-medium text-fg-subtle transition-colors hover:text-accent"
-                >
-                  <Tag className="size-3" />
-                  {appMetadata.owner || appMetadata.description ? 'Edit metadata' : 'Add metadata'}
-                </button>
-              </div>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2">
-              <Button
-                variant="default"
-                size="sm"
-                onClick={() => setAddSecretOpen(true)}
-                disabled={environments.length === 0}
-              >
-                <Plus className="size-3.5" />
-                <span>Add Secret</span>
-                <Kbd className="hidden border-accent-fg/20 bg-accent-fg/15 text-accent-fg shadow-none sm:inline-flex">
-                  ⌘N
-                </Kbd>
-              </Button>
-
-              <Button variant="secondary" size="sm" onClick={() => setAddEnvOpen(true)}>
-                <FolderPlus className="size-3.5" />
-                Add Env
-              </Button>
-
-              <Button
-                variant="secondary"
-                size="sm"
-                disabled={environments.length < 2}
-                onClick={() =>
-                  onOpenPromote({
-                    environments: [...environments],
-                    secretsByEnv,
-                    versionsByEnv,
-                    capabilitiesByEnv,
-                    defaultSourceEnv: environments[0],
-                    defaultTargetEnv: environments[1],
-                  })
-                }
-              >
-                <ArrowUpRight className="size-3.5" />
-                Promote
-              </Button>
-
-              <Button
-                variant="secondary"
-                size="sm"
-                disabled={environments.length === 0}
-                onClick={() =>
-                  onOpenImport({
-                    environments: [...environments],
-                    secretsByEnv,
-                    versionsByEnv,
-                    capabilitiesByEnv,
-                    defaultEnv:
-                      environments.find((env) => capabilitiesByEnv[env]?.canWrite) ??
-                      environments[0],
-                  })
-                }
-              >
-                <Upload className="size-3.5" />
-                <span>Import</span>
-                <Kbd className="hidden sm:inline-flex">⌘I</Kbd>
-              </Button>
-
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={toggleRevealAll}
-                title="Toggle Reveal / Mask All (⌘⇧R)"
-              >
-                {revealAll ? <EyeOff className="size-3.5" /> : <Eye className="size-3.5" />}
-                <span>{revealAll ? 'Mask All' : 'Reveal All'}</span>
-              </Button>
-
-              <Tooltip>
-                <TooltipTrigger
-                  render={
-                    <Button
-                      variant="ghost"
-                      size="icon-sm"
-                      onClick={() => void handleRefreshAll()}
-                      disabled={isFetchingAny}
-                    />
-                  }
-                >
-                  <RefreshCw className={cn('size-3.5', isFetchingAny && 'animate-spin')} />
-                </TooltipTrigger>
-                <TooltipContent>Refresh from OpenBao</TooltipContent>
-              </Tooltip>
-            </div>
-          </div>
-
-          {/* Filter & View Controls Bar */}
-          <div className="flex flex-wrap items-center justify-between gap-2.5 border-t border-hairline pt-3">
-            <div className="flex flex-1 flex-wrap items-center gap-2">
-              <div className="relative min-w-[220px] flex-1 sm:max-w-xs">
-                <Search className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-fg-subtle" />
-                <input
-                  ref={searchInputRef}
-                  type="text"
-                  value={searchDraft}
-                  onChange={(e) => setSearchDraft(e.target.value)}
-                  placeholder="Filter keys, descriptions, tags…"
-                  className="flex h-8 w-full rounded-lg border border-hairline bg-canvas/80 py-1.5 pr-12 pl-8 text-xs text-fg shadow-xs transition-colors placeholder:text-fg-subtle focus-visible:border-accent/70 focus-visible:ring-2 focus-visible:ring-accent/25 focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-50"
-                />
-                {searchDraft ? (
-                  <button
-                    type="button"
-                    onClick={() => setSearchDraft('')}
-                    aria-label="Clear filter"
-                    className="absolute top-1/2 right-2 -translate-y-1/2 cursor-pointer rounded p-0.5 text-fg-subtle hover:text-fg"
-                  >
-                    <X className="size-3.5" />
-                  </button>
-                ) : (
-                  <Kbd className="pointer-events-none absolute top-1/2 right-2 -translate-y-1/2">
-                    /
-                  </Kbd>
-                )}
-              </div>
-
-              {/* Diff Filter Segmented Control */}
-              <div className="inline-flex items-center rounded-lg border border-hairline bg-canvas/70 p-0.5 text-xs">
-                {(
-                  [
-                    { value: 'all', label: 'All', count: allRows.length },
-                    { value: 'differs', label: 'Differs', count: differsCount },
-                    { value: 'missing', label: 'Missing', count: missingCount },
-                  ] as const
-                ).map((item) => {
-                  const active = activeDiffFilter === item.value
-                  return (
-                    <button
-                      key={item.value}
-                      type="button"
-                      onClick={() =>
-                        onSearchChange((prev) => ({
-                          ...prev,
-                          diff: item.value === 'all' ? undefined : item.value,
-                        }))
-                      }
-                      className={cn(
-                        'inline-flex cursor-pointer items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-colors',
-                        active
-                          ? 'bg-surface-elevated text-fg shadow-xs'
-                          : 'text-fg-muted hover:text-fg',
-                      )}
-                    >
-                      <span>{item.label}</span>
-                      <span
-                        className={cn(
-                          'rounded px-1 font-mono text-[10px] tabular-nums',
-                          item.value === 'differs' && item.count > 0
-                            ? 'bg-warning/15 text-warning'
-                            : item.value === 'missing' && item.count > 0
-                              ? 'bg-danger/15 text-danger'
-                              : 'bg-surface text-fg-subtle',
-                        )}
-                      >
-                        {item.count}
-                      </span>
-                    </button>
-                  )
-                })}
-              </div>
-
-              {/* Active Tag Filter Chips */}
-              {allTags.length > 0 ? (
-                <DropdownMenu>
-                  <DropdownMenuTrigger className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border border-hairline bg-canvas/70 px-2.5 text-xs font-medium text-fg-muted transition-colors hover:border-hairline-strong hover:text-fg">
-                    <SlidersHorizontal className="size-3.5" />
-                    <span>{search.tag ? `#${search.tag}` : 'Tag'}</span>
-                  </DropdownMenuTrigger>
-                  <DropdownMenuContent align="start" className="min-w-44">
-                    <DropdownMenuGroup>
-                      <DropdownMenuLabel>Filter by tag</DropdownMenuLabel>
-                      <DropdownMenuItem
-                        onClick={() => onSearchChange((prev) => ({ ...prev, tag: undefined }))}
-                      >
-                        All tags
-                      </DropdownMenuItem>
-                      <DropdownMenuSeparator />
-                      {allTags.map((tag) => (
-                        <DropdownMenuItem
-                          key={tag}
-                          onClick={() =>
-                            onSearchChange((prev) => ({
-                              ...prev,
-                              tag: prev.tag === tag ? undefined : tag,
-                            }))
-                          }
-                        >
-                          <span className="flex-1">#{tag}</span>
-                          {search.tag === tag ? <Check className="size-3.5 text-accent" /> : null}
-                        </DropdownMenuItem>
-                      ))}
-                    </DropdownMenuGroup>
-                  </DropdownMenuContent>
-                </DropdownMenu>
-              ) : null}
-
-              {hasActiveFilters ? (
-                <Button
-                  variant="ghost"
-                  size="xs"
-                  onClick={() => {
-                    setSearchDraft('')
-                    onSearchChange((prev) => ({
-                      ...prev,
-                      q: undefined,
-                      diff: undefined,
-                      tag: undefined,
-                    }))
-                  }}
-                  className="text-fg-subtle hover:text-fg"
-                >
-                  Reset filters
-                </Button>
-              ) : null}
-            </div>
-
-            {/* Column Visibility Toggle */}
-            {environments.length > 0 ? (
-              <DropdownMenu>
-                <DropdownMenuTrigger className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border border-hairline bg-canvas/70 px-2.5 text-xs font-medium text-fg-muted transition-colors hover:border-hairline-strong hover:text-fg">
-                  <Columns3 className="size-3.5" />
-                  <span>
-                    Columns ({visibleEnvColumnsCount}/{environments.length})
-                  </span>
-                </DropdownMenuTrigger>
-                <DropdownMenuContent align="end" className="min-w-48">
-                  <DropdownMenuGroup>
-                    <DropdownMenuLabel>Visible Environments</DropdownMenuLabel>
-                    {table
-                      .getAllLeafColumns()
-                      .filter((col) => col.getCanHide())
-                      .map((col) => {
-                        const envName = col.id.replace(/^env:/, '')
-                        return (
-                          <DropdownMenuCheckboxItem
-                            key={col.id}
-                            checked={col.getIsVisible()}
-                            onCheckedChange={(checked) => col.toggleVisibility(Boolean(checked))}
-                          >
-                            {envName}
-                          </DropdownMenuCheckboxItem>
-                        )
-                      })}
-                  </DropdownMenuGroup>
-                </DropdownMenuContent>
-              </DropdownMenu>
-            ) : null}
-          </div>
-        </div>
-
-        {/* Error state for env list */}
-        {envListQuery.isError ? (
-          <div className="flex items-center justify-between gap-3 rounded-2xl border border-danger/35 bg-danger/10 p-4 text-xs text-danger">
-            <div className="flex items-center gap-2.5">
-              <AlertCircle className="size-4 shrink-0" />
-              <span>
-                {envListQuery.error instanceof Error
-                  ? envListQuery.error.message
-                  : 'Failed to list environments from OpenBao'}
               </span>
-            </div>
-            <Button variant="secondary" size="xs" onClick={() => void envListQuery.refetch()}>
-              Retry
-            </Button>
-          </div>
-        ) : null}
-
-        {/* Matrix Surface */}
-        {isInitialLoading ? (
-          <div className="overflow-hidden rounded-2xl border border-hairline bg-surface/80">
-            <div className="border-b border-hairline bg-surface-elevated/60 px-4 py-3">
-              <div className="h-4 w-56 animate-pulse rounded bg-surface-hover" />
-            </div>
-            <div className="divide-y divide-hairline">
-              {Array.from({ length: 7 }).map((_, i) => (
-                <div key={i} className="flex items-center gap-4 px-4 py-4">
-                  <div className="h-4 w-48 animate-pulse rounded bg-surface-elevated" />
-                  <div className="h-4 flex-1 animate-pulse rounded bg-surface-elevated/70" />
-                  <div className="h-4 flex-1 animate-pulse rounded bg-surface-elevated/70" />
-                  <div className="h-4 flex-1 animate-pulse rounded bg-surface-elevated/70" />
-                </div>
-              ))}
-            </div>
-          </div>
-        ) : environments.length === 0 ? (
-          <div className="flex flex-col items-center justify-center gap-4 rounded-2xl border border-dashed border-hairline-strong bg-surface/60 px-6 py-16 text-center">
-            <div className="flex size-12 items-center justify-center rounded-2xl border border-accent/30 bg-accent-soft text-accent">
-              <FolderPlus className="size-5" />
-            </div>
-            <div className="max-w-md space-y-1.5">
-              <h2 className="text-base font-semibold text-fg">No environments under {app}</h2>
-              <p className="text-xs leading-relaxed text-fg-muted">
-                Create your first environment (such as{' '}
-                <span className="font-mono">development</span>,{' '}
-                <span className="font-mono">staging</span>, or{' '}
-                <span className="font-mono">production</span>) to start managing secrets in the
-                multi-environment matrix.
-              </p>
-            </div>
-            <Button variant="default" onClick={() => setAddEnvOpen(true)}>
-              <FolderPlus className="size-4" />
-              Create First Environment
-            </Button>
-          </div>
-        ) : allRows.length === 0 ? (
-          <div className="flex flex-col items-center justify-center gap-4 rounded-2xl border border-dashed border-hairline-strong bg-surface/60 px-6 py-16 text-center">
-            <div className="flex size-12 items-center justify-center rounded-2xl border border-accent/30 bg-accent-soft text-accent">
-              <KeyRound className="size-5" />
-            </div>
-            <div className="max-w-md space-y-1.5">
-              <h2 className="text-base font-semibold text-fg">No secret keys yet</h2>
-              <p className="text-xs leading-relaxed text-fg-muted">
-                Add your first secret key across{' '}
-                <span className="font-mono text-fg">{environments.join(', ')}</span> or import an
-                existing <span className="font-mono">.env</span> / JSON file.
-              </p>
-            </div>
-            <div className="flex items-center gap-2">
-              <Button variant="default" onClick={() => setAddSecretOpen(true)}>
-                <Plus className="size-4" />
-                Add Secret
-              </Button>
-              <Button
-                variant="secondary"
-                onClick={() =>
-                  onOpenImport({
-                    environments: [...environments],
-                    secretsByEnv,
-                    versionsByEnv,
-                    capabilitiesByEnv,
-                    defaultEnv:
-                      environments.find((env) => capabilitiesByEnv[env]?.canWrite) ??
-                      environments[0],
-                  })
-                }
-              >
-                <Upload className="size-4" />
-                Import .env / JSON
-              </Button>
-            </div>
-          </div>
-        ) : (
-          <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden rounded-2xl border border-hairline bg-surface/90 shadow-sm">
-            <div
-              ref={scrollContainerRef}
-              className="relative max-h-[calc(100vh-290px)] min-h-[360px] flex-1 overflow-auto"
-            >
-              <div style={{ minWidth: `${minTableWidth}px` }}>
-                {/* Sticky Header Row */}
-                {table.getHeaderGroups().map((headerGroup) => (
-                  <div
-                    key={headerGroup.id}
-                    role="row"
-                    className="sticky top-0 z-30 grid border-b border-hairline-strong bg-surface-elevated/95 backdrop-blur-md"
-                    style={{ gridTemplateColumns }}
-                  >
-                    {headerGroup.headers.map((header, colIdx) => {
-                      const isStickyKey = colIdx === 0
-                      return (
-                        <div
-                          key={header.id}
-                          role="columnheader"
-                          className={cn(
-                            'border-r border-hairline last:border-r-0',
-                            isStickyKey &&
-                              'sticky left-0 z-40 border-r-hairline-strong bg-surface-elevated shadow-[6px_0_14px_-6px_rgba(0,0,0,0.45)]',
-                          )}
-                        >
-                          <table.FlexRender header={header} />
-                        </div>
-                      )
-                    })}
-                  </div>
-                ))}
-
-                {/* Virtualized Body Rows */}
-                {rows.length === 0 ? (
-                  <div className="flex flex-col items-center justify-center gap-2 px-6 py-14 text-center">
-                    <p className="text-sm font-medium text-fg">
-                      No secrets match your current filters
-                    </p>
-                    <p className="text-xs text-fg-muted">
-                      Try clearing the search query or switching back to All keys.
-                    </p>
-                    <Button
-                      variant="secondary"
-                      size="sm"
-                      className="mt-2"
+            ) : undefined
+          }
+          actions={
+            <>
+              <Popover>
+                <PopoverTrigger
+                  render={<Button variant="pill" size="sm" disabled={orderedEnvs.length === 0} />}
+                >
+                  <Terminal /> Connect
+                </PopoverTrigger>
+                <PopoverContent align="end" className="w-auto p-3.5">
+                  <ConnectPopover
+                    mount={mount}
+                    app={app}
+                    environments={orderedEnvs}
+                    defaultEnv={search.env}
+                  />
+                </PopoverContent>
+              </Popover>
+              <Popover>
+                <PopoverTrigger
+                  render={<Button variant="pill" size="sm" disabled={orderedEnvs.length === 0} />}
+                >
+                  <Share2 /> Share
+                </PopoverTrigger>
+                <PopoverContent align="end" className="w-auto p-3.5">
+                  <SharePopover
+                    mount={mount}
+                    app={app}
+                    environments={orderedEnvs}
+                    secretsByEnv={secretsByEnv}
+                  />
+                </PopoverContent>
+              </Popover>
+              <DropdownMenu>
+                <DropdownMenuTrigger
+                  render={<Button variant="ghost" size="icon" aria-label="Application actions" />}
+                >
+                  <MoreHorizontal />
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end" className="min-w-56">
+                  <DropdownMenuGroup>
+                    <DropdownMenuItem onClick={() => setImportOpen(true)}>
+                      <Upload /> Import .env…
+                    </DropdownMenuItem>
+                    <DropdownMenuItem
+                      disabled={orderedEnvs.length === 0}
                       onClick={() => {
-                        setSearchDraft('')
-                        onSearchChange((prev) => ({
-                          ...prev,
-                          q: undefined,
-                          diff: undefined,
-                          tag: undefined,
-                        }))
+                        const env =
+                          orderedEnvs.find((e) => capabilitiesByEnv[e]?.canRead) ?? orderedEnvs[0]
+                        if (env) void exportEnv(env, 'dotenv', 'copy')
                       }}
                     >
-                      Reset Filters
-                    </Button>
-                  </div>
-                ) : (
-                  <div
-                    role="rowgroup"
-                    className="relative"
-                    style={{ height: `${rowVirtualizer.getTotalSize()}px` }}
-                  >
-                    {virtualRows.map((virtualRow) => {
-                      const row = rows[virtualRow.index]
-                      if (!row) return null
-                      const rowStyle: CSSProperties = {
-                        gridTemplateColumns,
-                        height: `${virtualRow.size}px`,
-                        transform: `translateY(${virtualRow.start}px)`,
-                      }
+                      <Copy /> Copy as .env
+                    </DropdownMenuItem>
+                    <DropdownMenuItem
+                      disabled={orderedEnvs.length === 0}
+                      onClick={() => {
+                        const env =
+                          orderedEnvs.find((e) => capabilitiesByEnv[e]?.canRead) ?? orderedEnvs[0]
+                        if (env) void exportEnv(env, 'json', 'download')
+                      }}
+                    >
+                      <Download /> Download .json
+                    </DropdownMenuItem>
+                    <DropdownMenuItem onClick={() => setAddEnvOpen(true)}>
+                      <Plus /> Add environment…
+                    </DropdownMenuItem>
+                    <DropdownMenuItem onClick={() => void refreshAll()}>
+                      <RefreshCw
+                        className={cn(
+                          (secretsCombined.fetching || metadataCombined.fetching) && 'animate-spin',
+                        )}
+                      />{' '}
+                      Refresh from OpenBao
+                    </DropdownMenuItem>
+                  </DropdownMenuGroup>
+                  <DropdownMenuSeparator />
+                  <DropdownMenuItem destructive onClick={() => setDeleteAppOpen(true)}>
+                    <Trash2 /> Delete application…
+                  </DropdownMenuItem>
+                </DropdownMenuContent>
+              </DropdownMenu>
+            </>
+          }
+        />
 
-                      return (
-                        <div
-                          key={row.id}
-                          role="row"
-                          style={rowStyle}
-                          className={cn(
-                            'group/row absolute top-0 left-0 grid w-full border-b border-hairline/80 transition-colors hover:bg-surface-hover/40',
-                            virtualRow.index % 2 === 1 ? 'bg-canvas/25' : 'bg-transparent',
-                          )}
-                        >
-                          {row.getVisibleCells().map((cell, colIdx) => {
-                            const isStickyKey = colIdx === 0
-                            return (
-                              <div
-                                key={cell.id}
-                                role="cell"
-                                className={cn(
-                                  'min-w-0 border-r border-hairline/75 last:border-r-0',
-                                  isStickyKey &&
-                                    'sticky left-0 z-20 border-r-hairline-strong bg-surface shadow-[6px_0_14px_-6px_rgba(0,0,0,0.4)] group-hover/row:bg-surface-elevated',
-                                )}
-                              >
-                                <table.FlexRender cell={cell} />
-                              </div>
-                            )
-                          })}
-                        </div>
-                      )
-                    })}
-                  </div>
-                )}
+        <Tabs value={tab} onValueChange={(v) => v && setTab(v as MatrixTab)}>
+          <PageTabsList>
+            {TABS.map((t) => (
+              <PageTabsTrigger key={t.value} value={t.value}>
+                {t.label}
+              </PageTabsTrigger>
+            ))}
+          </PageTabsList>
+
+          <PageTabsPanel value="secrets">
+            <SecretsTab
+              {...{
+                mount,
+                app,
+                orderedEnvs,
+                visibleEnvs,
+                hiddenEnvs,
+                setHiddenEnvs,
+                allRows,
+                filteredRows,
+                displayItems,
+                isPending,
+                envListError: envListQuery.isError ? envListQuery.error : null,
+                onRetryEnvList: () => void envListQuery.refetch(),
+                search,
+                onSearchChange,
+                scope,
+                sortDesc,
+                setSortDesc,
+                allTags,
+                stagedOnly,
+                setStagedOnly,
+                revealAll,
+                setRevealAll: (v: boolean) => {
+                  setRevealAll(v)
+                  setRevealedCells({})
+                },
+                revealOnHover,
+                setRevealOnHover,
+                revealedCells,
+                setRevealedCells,
+                editingCell,
+                setEditingCell,
+                detailKey,
+                setDetailKey,
+                detailFocusEnv,
+                setDetailFocusEnv,
+                draftOpen,
+                setDraftOpen,
+                draftGenerated,
+                setDraftGenerated,
+                addEnvOpen,
+                setAddEnvOpen,
+                selectedKeys,
+                setSelectedKeys,
+                stageCell,
+                revertCell,
+                deleteKeyAcross,
+                versionsByEnv,
+                capabilitiesByEnv,
+                secretsByEnv,
+                metadataByEnv,
+                invalidateEnv,
+                onOpenImport: () => setImportOpen(true),
+                onOpenHistory: goHistory,
+                onOpenCompare: (from: string, to: string) => setTab('compare', { from, to }),
+                onDeleteEnv: setEnvToDelete,
+                searchInputRef,
+                scrollRef,
+                rowVirtualizer,
+                gridTemplate,
+                minWidth,
+                detailRow,
+                exportEnv,
+                setStaged,
+                staged,
+                searchValue: searchDraft,
+                onSearchValueChange: setSearchDraft,
+              }}
+            />
+          </PageTabsPanel>
+
+          <PageTabsPanel value="compare">
+            <ComparePanel
+              mount={mount}
+              app={app}
+              environments={orderedEnvs}
+              secretsByEnv={secretsByEnv}
+              versionsByEnv={versionsByEnv}
+              capabilitiesByEnv={capabilitiesByEnv}
+              sourceEnv={search.from}
+              targetEnv={search.to}
+              onSourceTargetChange={(from, to) => onSearchChange((prev) => ({ ...prev, from, to }))}
+              onStagePromote={(targetEnv, updates) => {
+                setStaged((prev) =>
+                  mergeStagedChanges(prev, { [targetEnv]: updates }, secretsByEnv),
+                )
+                setTab('secrets')
+                toast.success(`Staged ${Object.keys(updates).length} changes into ${targetEnv}`)
+              }}
+            />
+          </PageTabsPanel>
+
+          <PageTabsPanel value="history">
+            <div className="space-y-4">
+              <div className="flex flex-wrap items-center gap-3">
+                <EnvSegmented
+                  value={histEnv ?? orderedEnvs[0] ?? ''}
+                  onChange={(env) => {
+                    setHistEnv(env)
+                    onSearchChange((prev) => ({
+                      ...prev,
+                      histEnv: env,
+                      vA: undefined,
+                      vB: undefined,
+                    }))
+                  }}
+                  options={orderedEnvs}
+                />
               </div>
+
+              {(histEnv ?? orderedEnvs[0]) ? (
+                <VersionHistoryPanel
+                  key={`${histEnv ?? orderedEnvs[0]}:${search.vA ?? ''}:${search.vB ?? ''}`}
+                  mount={mount}
+                  path={buildEnvSubPath(app, histEnv ?? orderedEnvs[0] ?? '')}
+                  envLabel={histEnv ?? orderedEnvs[0]}
+                  initialVersionA={search.vA}
+                  initialVersionB={search.vB}
+                />
+              ) : (
+                <p className="text-sm text-fg-muted">No environments yet.</p>
+              )}
             </div>
+          </PageTabsPanel>
 
-            {/* Subtle Footer Status Bar */}
-            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-hairline bg-surface-elevated/50 px-4 py-2 text-[11px] text-fg-subtle">
-              <div className="flex items-center gap-3 tabular-nums">
-                <span>
-                  Showing <strong className="text-fg">{rows.length}</strong> of{' '}
-                  <strong className="text-fg">{allRows.length}</strong> keys
-                </span>
-                <span className="hidden items-center gap-1 sm:inline-flex">
-                  <span className="size-1.5 rounded-full bg-success" />
-                  Synced
-                </span>
-                <span className="hidden items-center gap-1 sm:inline-flex">
-                  <span className="size-1.5 rounded-full bg-warning" />
-                  Differs ({differsCount})
-                </span>
-                <span className="hidden items-center gap-1 sm:inline-flex">
-                  <span className="size-1.5 rounded-full bg-danger" />
-                  Missing ({missingCount})
-                </span>
-              </div>
-              <div className="hidden items-center gap-3 md:flex">
-                <span className="inline-flex items-center gap-1">
-                  <Kbd>/</Kbd> Filter
-                </span>
-                <span className="inline-flex items-center gap-1">
-                  <Kbd>⌘⇧R</Kbd> Reveal
-                </span>
-                <span className="inline-flex items-center gap-1">
-                  <Kbd>⌘N</Kbd> New key
-                </span>
-                <span className="inline-flex items-center gap-1">
-                  <Kbd>⌘S</Kbd> Commit
-                </span>
-              </div>
-            </div>
-          </div>
-        )}
+          <PageTabsPanel value="activity">
+            <ActivityPanel
+              environments={orderedEnvs}
+              metadataByEnv={metadataByEnv}
+              pending={isPending}
+              onInspectVersion={goHistory}
+            />
+          </PageTabsPanel>
 
-        {/* Staged Changes Floating Dock + Commit Review + CAS Conflict Resolution */}
+          <PageTabsPanel value="insights">
+            <InsightsPanel
+              environments={orderedEnvs}
+              rows={allRows}
+              pending={isPending}
+              onSelectKey={(key, env) => {
+                setTab('secrets', { q: key, diff: undefined, tag: undefined, path: undefined })
+                setSearchDraft(key)
+                const targetEnv =
+                  env ??
+                  orderedEnvs.find((e) => !allRows.find((r) => r.key === key)?.cells[e]?.exists) ??
+                  orderedEnvs[0]
+                if (targetEnv) setEditingCell({ key, env: targetEnv })
+                setDetailKey(key)
+              }}
+              onOpenCompare={(opts) =>
+                setTab('compare', {
+                  from: opts?.defaultSourceEnv,
+                  to: opts?.defaultTargetEnv,
+                })
+              }
+            />
+          </PageTabsPanel>
+
+          <PageTabsPanel value="settings">
+            <SettingsTab
+              mount={mount}
+              app={app}
+              environments={orderedEnvs}
+              secretsByEnv={secretsByEnv}
+              metadataByEnv={metadataByEnv}
+              capabilitiesByEnv={capabilitiesByEnv}
+              appMetadata={appMetadata}
+              onAppDeleted={() => void navigate({ to: '/' })}
+            />
+          </PageTabsPanel>
+        </Tabs>
+
         <StagedChangesDock
           mount={mount}
           app={app}
@@ -2230,64 +892,2063 @@ export function KvMatrixWorkspace({
             setStaged({})
             toast.info('Discarded all staged changes')
           }}
-          onDiscardEnv={handleDiscardEnv}
-          onRemoveStagedKey={handleRevertCell}
-          onEnvCommitted={handleEnvCommitted}
-          onReloadLatest={handleReloadLatest}
+          onDiscardEnv={discardEnv}
+          onRemoveStagedKey={revertCell}
+          onEnvCommitted={onEnvCommitted}
+          onReloadLatest={reloadLatest}
         />
 
-        {/* Add Secret Dialog */}
-        <AddSecretDialog
-          open={addSecretOpen}
-          onOpenChange={setAddSecretOpen}
-          environments={environments}
+        <BulkBar
+          aboveDock={countStagedChanges(staged).totalEdits > 0}
+          selected={selectedKeyList}
+          visibleEnvs={visibleEnvs}
           capabilitiesByEnv={capabilitiesByEnv}
-          existingKeys={existingKeysSet}
-          onStageSecret={({ key, valuesByEnv }) => {
-            const count = Object.keys(valuesByEnv).length
-            setStaged((prev) => {
-              let next = prev
-              for (const [env, val] of Object.entries(valuesByEnv)) {
-                next = setStagedCellValue(next, env, key, val, secretsByEnv[env]?.[key])
-              }
-              return next
-            })
-            toast.success(
-              `Staged "${key}" in ${count} ${count === 1 ? 'environment' : 'environments'}`,
-            )
+          allRows={allRows}
+          onClear={() => setSelectedKeys({})}
+          onDeleteFromEnv={(env) => {
+            for (const key of selectedKeyList) stageCell(env, key, null)
+            toast.info(`Staged deletion of ${selectedKeyList.length} keys in ${env}`)
+            setSelectedKeys({})
+          }}
+          onExport={(env) => void exportEnv(env, 'dotenv', 'download', new Set(selectedKeyList))}
+          onMove={(env, targetPath) => {
+            for (const key of selectedKeyList) {
+              const value = allRows.find((r) => r.key === key)?.cells[env]?.effectiveValue
+              if (value !== undefined) stageCell(env, `${targetPath}/${key}`, value)
+              stageCell(env, key, null)
+            }
+            setSelectedKeys({})
           }}
         />
 
-        {/* Add Environment Dialog */}
-        <AddEnvDialog
-          open={addEnvOpen}
-          onOpenChange={setAddEnvOpen}
+        <EnvImportDialog
+          open={importOpen}
+          onOpenChange={setImportOpen}
           mount={mount}
           app={app}
-          existingEnvironments={environments}
+          environments={orderedEnvs}
           secretsByEnv={secretsByEnv}
+          versionsByEnv={versionsByEnv}
+          capabilitiesByEnv={capabilitiesByEnv}
+          defaultEnv={
+            search.env ?? orderedEnvs.find((e) => capabilitiesByEnv[e]?.canWrite) ?? orderedEnvs[0]
+          }
         />
 
-        {/* Multiline / JSON Rich Value Editor Dialog */}
-        <RichValueDialog
-          target={richEditorTarget}
-          onClose={() => setRichEditorTarget(null)}
-          onSave={(env, key, value) => handleStageCell(env, key, value)}
-        />
+        <AlertDialog open={deleteAppOpen} onOpenChange={setDeleteAppOpen}>
+          <AlertDialogContent>
+            <AlertDialogHeader>
+              <AlertDialogTitle>Delete {app}?</AlertDialogTitle>
+              <AlertDialogDescription>
+                Deletes every environment under {mount}/{app}, including all secret data and
+                versions. This cannot be undone.
+              </AlertDialogDescription>
+            </AlertDialogHeader>
+            <AlertDialogFooter>
+              <Button variant="outline" onClick={() => setDeleteAppOpen(false)}>
+                Cancel
+              </Button>
+              <Button variant="destructive" onClick={() => void deleteApplication()}>
+                Delete application
+              </Button>
+            </AlertDialogFooter>
+          </AlertDialogContent>
+        </AlertDialog>
 
-        {/* Key / App Metadata Drawer */}
-        <MetadataDrawer
-          open={Boolean(metadataTarget)}
-          onOpenChange={handleCloseMetadataDrawer}
+        <AlertDialog open={envToDelete !== null} onOpenChange={(o) => !o && setEnvToDelete(null)}>
+          <AlertDialogContent>
+            <AlertDialogHeader>
+              <AlertDialogTitle>Delete {envToDelete}?</AlertDialogTitle>
+              <AlertDialogDescription>
+                Removes {mount}/{app}/{envToDelete} and all its versions.
+              </AlertDialogDescription>
+            </AlertDialogHeader>
+            <AlertDialogFooter>
+              <Button variant="outline" onClick={() => setEnvToDelete(null)}>
+                Cancel
+              </Button>
+              <Button variant="destructive" onClick={() => void deleteEnvConfirmed()}>
+                Delete environment
+              </Button>
+            </AlertDialogFooter>
+          </AlertDialogContent>
+        </AlertDialog>
+      </PageWide>
+    </TooltipProvider>
+  )
+}
+
+/* ------------------------------------------------------------------ bulk bar */
+
+function BulkBar({
+  selected,
+  visibleEnvs,
+  capabilitiesByEnv,
+  onClear,
+  onDeleteFromEnv,
+  onExport,
+  onMove,
+  aboveDock,
+}: {
+  selected: string[]
+  visibleEnvs: string[]
+  capabilitiesByEnv: Record<string, EnvCapabilities>
+  allRows: SecretMatrixRow[]
+  onClear: () => void
+  onDeleteFromEnv: (env: string) => void
+  onExport: (env: string) => void
+  onMove: (env: string, targetPath: string) => void
+  /** Stack above the staged-changes dock when both are visible. */
+  aboveDock?: boolean
+}) {
+  const [movePath, setMovePath] = useState('')
+  const [moveEnv, setMoveEnv] = useState('')
+  if (selected.length === 0) return null
+  const writable = visibleEnvs.filter((e) => capabilitiesByEnv[e]?.canWrite)
+  return (
+    <div
+      className={cn(
+        'pointer-events-none sticky z-40 mt-auto flex justify-center',
+        aboveDock ? 'bottom-20' : 'bottom-4',
+      )}
+    >
+      <div className="pointer-events-auto w-[min(720px,94%)]">
+        <div className="flex h-12 flex-wrap items-center gap-2 rounded-lg border border-hairline-strong bg-surface-elevated px-3 shadow-float">
+          <span className="text-sm text-fg">
+            <span className="font-medium tabular-nums">{selected.length}</span> selected
+          </span>
+          <Button
+            variant="secondary"
+            size="sm"
+            onClick={async () => {
+              try {
+                await navigator.clipboard.writeText(selected.join('\n'))
+                toast.success('Copied key names')
+              } catch {
+                toast.error('Clipboard access denied')
+              }
+            }}
+          >
+            <Copy /> Copy keys
+          </Button>
+          <DropdownMenu>
+            <DropdownMenuTrigger render={<Button variant="secondary" size="sm" />}>
+              <Download /> Export selected
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="start">
+              <DropdownMenuGroup>
+                <DropdownMenuLabel>Export .env from</DropdownMenuLabel>
+                {visibleEnvs.map((env) => (
+                  <DropdownMenuItem key={env} onClick={() => onExport(env)}>
+                    {env}
+                  </DropdownMenuItem>
+                ))}
+              </DropdownMenuGroup>
+            </DropdownMenuContent>
+          </DropdownMenu>
+          <DropdownMenu>
+            <DropdownMenuTrigger
+              render={<Button variant="secondary" size="sm" disabled={writable.length === 0} />}
+            >
+              <Trash2 /> Delete from env…
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="start">
+              <DropdownMenuGroup>
+                <DropdownMenuLabel>Stage deletion in</DropdownMenuLabel>
+                {writable.map((env) => (
+                  <DropdownMenuItem key={env} onClick={() => onDeleteFromEnv(env)}>
+                    {env}
+                  </DropdownMenuItem>
+                ))}
+              </DropdownMenuGroup>
+            </DropdownMenuContent>
+          </DropdownMenu>
+          <Popover>
+            <PopoverTrigger
+              render={<Button variant="secondary" size="sm" disabled={writable.length === 0} />}
+            >
+              Move to path…
+            </PopoverTrigger>
+            <PopoverContent align="center" className="w-72 space-y-2.5">
+              <div className="space-y-1.5">
+                <Label>Source environment</Label>
+                <div className="flex flex-wrap gap-1">
+                  {writable.map((env) => (
+                    <button
+                      key={env}
+                      type="button"
+                      onClick={() => setMoveEnv(env)}
+                      className={cn(
+                        'cursor-pointer rounded border px-2 py-1 text-xs',
+                        moveEnv === env
+                          ? 'border-hairline-strong bg-surface-hover text-fg'
+                          : 'border-hairline text-fg-muted hover:text-fg',
+                      )}
+                    >
+                      {env}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <div className="space-y-1.5">
+                <Label>New path prefix</Label>
+                <Input
+                  value={movePath}
+                  onChange={(e) => setMovePath(e.target.value)}
+                  placeholder="aws"
+                  className="font-mono"
+                />
+              </div>
+              <div className="flex justify-end gap-2">
+                <Button
+                  size="sm"
+                  disabled={!moveEnv || !movePath.trim()}
+                  onClick={() => onMove(moveEnv, movePath.trim().replace(/^\/+|\/+$/g, ''))}
+                >
+                  Move {selected.length} keys
+                </Button>
+              </div>
+            </PopoverContent>
+          </Popover>
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            onClick={onClear}
+            aria-label="Clear selection"
+            className="ml-auto"
+          >
+            <X />
+          </Button>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+/* ------------------------------------------------------------------ secrets tab */
+
+interface SecretsTabProps {
+  mount: string
+  app: string
+  orderedEnvs: string[]
+  visibleEnvs: string[]
+  hiddenEnvs: Record<string, boolean>
+  setHiddenEnvs: React.Dispatch<React.SetStateAction<Record<string, boolean>>>
+  allRows: SecretMatrixRow[]
+  filteredRows: SecretMatrixRow[]
+  displayItems: DisplayItem[]
+  isPending: boolean
+  envListError: unknown
+  onRetryEnvList: () => void
+  search: MatrixSearch
+  onSearchChange: KvMatrixWorkspaceProps['onSearchChange']
+  scope: string
+  sortDesc: boolean
+  setSortDesc: React.Dispatch<React.SetStateAction<boolean>>
+  allTags: string[]
+  stagedOnly: boolean
+  setStagedOnly: React.Dispatch<React.SetStateAction<boolean>>
+  revealAll: boolean
+  setRevealAll: (v: boolean) => void
+  revealOnHover: boolean
+  setRevealOnHover: React.Dispatch<React.SetStateAction<boolean>>
+  revealedCells: Record<string, boolean>
+  setRevealedCells: React.Dispatch<React.SetStateAction<Record<string, boolean>>>
+  editingCell: { key: string; env: string } | null
+  setEditingCell: React.Dispatch<React.SetStateAction<{ key: string; env: string } | null>>
+  detailKey: string | null
+  setDetailKey: (k: string | null) => void
+  detailFocusEnv: string | undefined
+  setDetailFocusEnv: (e: string | undefined) => void
+  draftOpen: boolean
+  setDraftOpen: React.Dispatch<React.SetStateAction<boolean>>
+  draftGenerated: string | null
+  setDraftGenerated: (v: string | null) => void
+  addEnvOpen: boolean
+  setAddEnvOpen: React.Dispatch<React.SetStateAction<boolean>>
+  selectedKeys: Record<string, boolean>
+  setSelectedKeys: React.Dispatch<React.SetStateAction<Record<string, boolean>>>
+  stageCell: (env: string, key: string, value: string | null) => void
+  revertCell: (env: string, key: string) => void
+  deleteKeyAcross: (row: SecretMatrixRow) => void
+  versionsByEnv: Record<string, number>
+  capabilitiesByEnv: Record<string, EnvCapabilities>
+  secretsByEnv: Record<string, Record<string, string>>
+  metadataByEnv: Record<string, KvMetadata | null | undefined>
+  invalidateEnv: (env: string) => Promise<void> | void
+  onOpenImport: () => void
+  onOpenHistory: (env: string, version?: number) => void
+  onOpenCompare: (from: string, to: string) => void
+  onDeleteEnv: (env: string) => void
+  searchInputRef: React.RefObject<HTMLInputElement | null>
+  scrollRef: React.RefObject<HTMLDivElement | null>
+  rowVirtualizer: ReturnType<typeof useVirtualizer<HTMLDivElement, Element>>
+  gridTemplate: string
+  minWidth: string
+  detailRow: SecretMatrixRow | undefined
+  exportEnv: (
+    env: string,
+    format: ExportFormat,
+    mode: 'copy' | 'download',
+    keysFilter?: Set<string>,
+  ) => Promise<void>
+  setStaged: React.Dispatch<React.SetStateAction<StagedChanges>>
+  staged: StagedChanges
+  searchValue: string
+  onSearchValueChange: (v: string) => void
+}
+
+/** Legend lives behind a "?" popover beside the key count, not as an always-on row. */
+function LegendPopover() {
+  return (
+    <Popover>
+      <PopoverTrigger
+        render={<Button variant="ghost" size="icon-sm" aria-label="Key legend" title="Legend" />}
+      >
+        <CircleHelp />
+      </PopoverTrigger>
+      <PopoverContent align="end" className="w-60 p-3">
+        <div className="space-y-1.5 text-xs text-fg-muted">
+          <p className="flex items-center gap-1.5">
+            <span className="inline-block size-1.5 shrink-0 rounded-full bg-warning" />
+            Differs between environments
+          </p>
+          <p className="flex items-center gap-1.5">
+            <span className="inline-block size-1.5 shrink-0 rounded-full bg-danger" />
+            Missing in some environments
+          </p>
+          <p className="flex items-center gap-1.5">
+            <StickyNote className="size-3 shrink-0 text-fg-subtle" />
+            Has description or tags
+          </p>
+          <p className="flex items-center gap-1.5">
+            <span className="inline-block size-1.5 shrink-0 rounded-sm bg-warning/25 ring-1 ring-warning/40" />
+            Staged change, not yet committed
+          </p>
+        </div>
+      </PopoverContent>
+    </Popover>
+  )
+}
+
+function SecretsTab(props: SecretsTabProps) {
+  const {
+    mount,
+    app,
+    orderedEnvs,
+    visibleEnvs,
+    hiddenEnvs,
+    setHiddenEnvs,
+    allRows,
+    displayItems,
+    isPending,
+    envListError,
+    onRetryEnvList,
+    search,
+    onSearchChange,
+    scope,
+    sortDesc,
+    setSortDesc,
+    allTags,
+    stagedOnly,
+    setStagedOnly,
+    revealAll,
+    setRevealAll,
+    revealOnHover,
+    setRevealOnHover,
+    revealedCells,
+    setRevealedCells,
+    editingCell,
+    setEditingCell,
+    detailKey,
+    setDetailKey,
+    detailFocusEnv,
+    setDetailFocusEnv,
+    draftOpen,
+    setDraftOpen,
+    draftGenerated,
+    setDraftGenerated,
+    addEnvOpen,
+    setAddEnvOpen,
+    selectedKeys,
+    setSelectedKeys,
+    stageCell,
+    revertCell,
+    deleteKeyAcross,
+    versionsByEnv,
+    capabilitiesByEnv,
+    secretsByEnv,
+    metadataByEnv,
+    invalidateEnv,
+    onOpenImport,
+    onOpenHistory,
+    onOpenCompare,
+    onDeleteEnv,
+    searchInputRef,
+    scrollRef,
+    rowVirtualizer,
+    gridTemplate,
+    minWidth,
+    detailRow,
+    exportEnv,
+    setStaged,
+    staged,
+    searchValue,
+    onSearchValueChange,
+  } = props
+
+  const searchDraftLocal = searchValue
+  const setSearchDraftLocal = onSearchValueChange
+
+  const scopeSegments = scope ? scope.split('/').filter(Boolean) : []
+  const hasFilters = Boolean(
+    search.q || (search.diff && search.diff !== 'all') || search.tag || stagedOnly,
+  )
+
+  const clearFilters = () => {
+    setSearchDraftLocal('')
+    setStagedOnly(false)
+    onSearchChange((prev) => ({ ...prev, q: undefined, diff: undefined, tag: undefined }))
+  }
+
+  const openDetail = (key: string, focusEnv?: string) => {
+    setDetailFocusEnv(focusEnv)
+    setDetailKey(detailKey === key ? null : key)
+  }
+
+  // Under 640px the matrix becomes a stacked one-env-at-a-time list.
+  const [isMobile, setIsMobile] = useState(false)
+  useEffect(() => {
+    const mq = window.matchMedia('(max-width: 639px)')
+    const update = () => setIsMobile(mq.matches)
+    update()
+    mq.addEventListener('change', update)
+    return () => mq.removeEventListener('change', update)
+  }, [])
+  const [mobileEnv, setMobileEnv] = useState('')
+  const effectiveMobileEnv =
+    orderedEnvs.find((e) => e === mobileEnv) ?? visibleEnvs[0] ?? orderedEnvs[0] ?? ''
+
+  return (
+    <div className="space-y-3">
+      {/* sub-path breadcrumb (only when scoped into a folder) */}
+      {scopeSegments.length > 0 ? (
+        <div className="flex items-center">
+          <span className="inline-flex items-center gap-1 font-mono text-xs text-fg-muted">
+            <button
+              type="button"
+              className="cursor-pointer rounded-sm px-1 py-0.5 hover:bg-surface-hover hover:text-fg"
+              onClick={() => onSearchChange((p) => ({ ...p, path: undefined }))}
+              title="Application root"
+            >
+              ~/
+            </button>
+            {scopeSegments.map((seg, i) => (
+              <span key={i} className="inline-flex items-center">
+                <button
+                  type="button"
+                  className="cursor-pointer rounded-sm px-1 py-0.5 hover:bg-surface-hover hover:text-fg"
+                  onClick={() =>
+                    onSearchChange((p) => ({
+                      ...p,
+                      path: scopeSegments.slice(0, i + 1).join('/'),
+                    }))
+                  }
+                >
+                  {seg}
+                </button>
+                <span className="text-fg-subtle">/</span>
+              </span>
+            ))}
+          </span>
+        </div>
+      ) : null}
+
+      {/* toolbar */}
+      <div className="flex flex-wrap items-center gap-2">
+        <div className="relative min-w-56 flex-1 sm:max-w-sm">
+          <Search className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-fg-subtle" />
+          <input
+            ref={searchInputRef}
+            value={searchDraftLocal}
+            onChange={(e) => setSearchDraftLocal(e.target.value)}
+            placeholder="Search keys or values"
+            className="flex h-8 w-full rounded-md border border-hairline bg-surface pr-8 pl-8 text-sm text-fg transition-colors placeholder:text-fg-subtle hover:border-hairline-strong focus-visible:border-accent/50 focus-visible:ring-2 focus-visible:ring-accent/20 focus-visible:outline-none"
+            aria-label="Search keys or values"
+          />
+          {searchDraftLocal ? (
+            <button
+              type="button"
+              aria-label="Clear search"
+              onClick={() => setSearchDraftLocal('')}
+              className="absolute top-1/2 right-2 -translate-y-1/2 cursor-pointer text-fg-subtle hover:text-fg"
+            >
+              <X className="size-3.5" />
+            </button>
+          ) : null}
+        </div>
+
+        {/* Mobile toolbar: search + one overflow menu */}
+        <DropdownMenu>
+          <DropdownMenuTrigger
+            render={
+              <Button
+                variant="secondary"
+                size="sm"
+                className="shrink-0 sm:hidden"
+                aria-label="Secrets actions"
+              />
+            }
+          >
+            <MoreHorizontal />
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end" className="max-h-[70vh] min-w-56 overflow-y-auto">
+            <DropdownMenuGroup>
+              <DropdownMenuLabel>Secrets</DropdownMenuLabel>
+              <DropdownMenuItem
+                onClick={() => setDraftOpen(true)}
+                disabled={orderedEnvs.length === 0 || draftOpen}
+              >
+                <Plus /> New secret
+              </DropdownMenuItem>
+              <DropdownMenuItem onClick={() => setRevealAll(!revealAll)}>
+                {revealAll ? <EyeOff /> : <Eye />} {revealAll ? 'Mask' : 'Reveal'}
+              </DropdownMenuItem>
+              <DropdownMenuItem onClick={onOpenImport}>
+                <Upload /> Import .env…
+              </DropdownMenuItem>
+            </DropdownMenuGroup>
+            <DropdownMenuSeparator />
+            <DropdownMenuGroup>
+              <DropdownMenuLabel>Filter</DropdownMenuLabel>
+              <DropdownMenuItem onClick={() => onSearchChange((p) => ({ ...p, diff: undefined }))}>
+                All keys{' '}
+                {(search.diff ?? 'all') === 'all' ? (
+                  <Check className="ml-auto size-3.5 text-accent" />
+                ) : null}
+              </DropdownMenuItem>
+              <DropdownMenuItem onClick={() => onSearchChange((p) => ({ ...p, diff: 'differs' }))}>
+                Differs{' '}
+                {search.diff === 'differs' ? (
+                  <Check className="ml-auto size-3.5 text-accent" />
+                ) : null}
+              </DropdownMenuItem>
+              <DropdownMenuItem onClick={() => onSearchChange((p) => ({ ...p, diff: 'missing' }))}>
+                Missing somewhere{' '}
+                {search.diff === 'missing' ? (
+                  <Check className="ml-auto size-3.5 text-accent" />
+                ) : null}
+              </DropdownMenuItem>
+              <DropdownMenuCheckboxItem
+                checked={stagedOnly}
+                onCheckedChange={(c) => setStagedOnly(Boolean(c))}
+              >
+                Has staged changes
+              </DropdownMenuCheckboxItem>
+            </DropdownMenuGroup>
+            <DropdownMenuSeparator />
+            <DropdownMenuGroup>
+              <DropdownMenuLabel>Sort</DropdownMenuLabel>
+              <DropdownMenuItem onClick={() => setSortDesc(false)}>
+                Key A–Z {!sortDesc ? <Check className="ml-auto size-3.5 text-accent" /> : null}
+              </DropdownMenuItem>
+              <DropdownMenuItem onClick={() => setSortDesc(true)}>
+                Key Z–A {sortDesc ? <Check className="ml-auto size-3.5 text-accent" /> : null}
+              </DropdownMenuItem>
+            </DropdownMenuGroup>
+            <DropdownMenuSeparator />
+            <DropdownMenuGroup>
+              <DropdownMenuLabel>Environments</DropdownMenuLabel>
+              {orderedEnvs.map((env) => (
+                <DropdownMenuCheckboxItem
+                  key={env}
+                  checked={!hiddenEnvs[env]}
+                  onCheckedChange={(checked) =>
+                    setHiddenEnvs((prev) => ({ ...prev, [env]: !checked }))
+                  }
+                >
+                  <EnvLabel env={env} className="text-xs" />
+                </DropdownMenuCheckboxItem>
+              ))}
+              <DropdownMenuCheckboxItem
+                checked={revealOnHover}
+                onCheckedChange={(c) => setRevealOnHover(Boolean(c))}
+              >
+                Reveal values on hover
+              </DropdownMenuCheckboxItem>
+            </DropdownMenuGroup>
+          </DropdownMenuContent>
+        </DropdownMenu>
+
+        <span className="hidden sm:contents">
+          <DropdownMenu>
+            <DropdownMenuTrigger render={<Button variant="secondary" size="sm" />}>
+              {visibleEnvs.length === orderedEnvs.length
+                ? 'View'
+                : `${visibleEnvs.length}/${orderedEnvs.length} environments`}
+              <ChevronDown />
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="start" className="min-w-48">
+              <DropdownMenuGroup>
+                <DropdownMenuLabel>Show environments</DropdownMenuLabel>
+                {orderedEnvs.map((env) => (
+                  <DropdownMenuCheckboxItem
+                    key={env}
+                    checked={!hiddenEnvs[env]}
+                    onCheckedChange={(checked) =>
+                      setHiddenEnvs((prev) => ({ ...prev, [env]: !checked }))
+                    }
+                  >
+                    <EnvLabel env={env} className="text-xs" />
+                  </DropdownMenuCheckboxItem>
+                ))}
+              </DropdownMenuGroup>
+              <DropdownMenuSeparator />
+              <DropdownMenuCheckboxItem
+                checked={revealOnHover}
+                onCheckedChange={(c) => setRevealOnHover(Boolean(c))}
+              >
+                Reveal values on hover
+              </DropdownMenuCheckboxItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+
+          <DropdownMenu>
+            <DropdownMenuTrigger render={<Button variant="secondary" size="sm" />}>
+              <SlidersHorizontal /> Filter
+              {hasFilters ? (
+                <span className="size-1.5 rounded-full bg-accent" aria-label="Filters active" />
+              ) : null}
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="start" className="min-w-56">
+              <DropdownMenuGroup>
+                <DropdownMenuLabel>Show only</DropdownMenuLabel>
+                <DropdownMenuItem
+                  onClick={() => onSearchChange((p) => ({ ...p, diff: undefined }))}
+                >
+                  All keys{' '}
+                  {(search.diff ?? 'all') === 'all' ? (
+                    <Check className="ml-auto size-3.5 text-accent" />
+                  ) : null}
+                </DropdownMenuItem>
+                <DropdownMenuItem
+                  onClick={() => onSearchChange((p) => ({ ...p, diff: 'differs' }))}
+                >
+                  Differs{' '}
+                  {search.diff === 'differs' ? (
+                    <Check className="ml-auto size-3.5 text-accent" />
+                  ) : null}
+                </DropdownMenuItem>
+                <DropdownMenuItem
+                  onClick={() => onSearchChange((p) => ({ ...p, diff: 'missing' }))}
+                >
+                  Missing somewhere{' '}
+                  {search.diff === 'missing' ? (
+                    <Check className="ml-auto size-3.5 text-accent" />
+                  ) : null}
+                </DropdownMenuItem>
+                <DropdownMenuCheckboxItem
+                  checked={stagedOnly}
+                  onCheckedChange={(c) => setStagedOnly(Boolean(c))}
+                >
+                  Has staged changes
+                </DropdownMenuCheckboxItem>
+              </DropdownMenuGroup>
+              {allTags.length > 0 ? (
+                <>
+                  <DropdownMenuSeparator />
+                  <DropdownMenuGroup>
+                    <DropdownMenuLabel>Tagged</DropdownMenuLabel>
+                    <DropdownMenuItem
+                      onClick={() => onSearchChange((p) => ({ ...p, tag: undefined }))}
+                    >
+                      Any tag{' '}
+                      {!search.tag ? <Check className="ml-auto size-3.5 text-accent" /> : null}
+                    </DropdownMenuItem>
+                    {allTags.map((tag) => (
+                      <DropdownMenuItem
+                        key={tag}
+                        onClick={() =>
+                          onSearchChange((p) => ({ ...p, tag: p.tag === tag ? undefined : tag }))
+                        }
+                      >
+                        {tag}{' '}
+                        {search.tag === tag ? (
+                          <Check className="ml-auto size-3.5 text-accent" />
+                        ) : null}
+                      </DropdownMenuItem>
+                    ))}
+                  </DropdownMenuGroup>
+                </>
+              ) : null}
+            </DropdownMenuContent>
+          </DropdownMenu>
+
+          <DropdownMenu>
+            <DropdownMenuTrigger render={<Button variant="secondary" size="sm" />}>
+              Sort: Key {sortDesc ? <ArrowDown /> : <ArrowUp />}
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="start">
+              <DropdownMenuGroup>
+                <DropdownMenuLabel>Sort keys</DropdownMenuLabel>
+                <DropdownMenuItem onClick={() => setSortDesc(false)}>
+                  Key A–Z {!sortDesc ? <Check className="ml-auto size-3.5 text-accent" /> : null}
+                </DropdownMenuItem>
+                <DropdownMenuItem onClick={() => setSortDesc(true)}>
+                  Key Z–A {sortDesc ? <Check className="ml-auto size-3.5 text-accent" /> : null}
+                </DropdownMenuItem>
+              </DropdownMenuGroup>
+            </DropdownMenuContent>
+          </DropdownMenu>
+
+          {hasFilters ? (
+            <Button variant="ghost" size="sm" onClick={clearFilters}>
+              Reset filters
+            </Button>
+          ) : null}
+        </span>
+
+        <div className="ml-auto hidden items-center gap-3 sm:flex">
+          <span className="inline-flex items-center gap-1">
+            <span className="text-xs text-fg-subtle tabular-nums">
+              {isPending ? '…' : `${allRows.length} ${allRows.length === 1 ? 'key' : 'keys'}`}
+            </span>
+            {!isPending && allRows.length > 0 ? <LegendPopover /> : null}
+          </span>
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={() => setRevealAll(!revealAll)}
+            title="Shortcut ⌘⇧R"
+          >
+            {revealAll ? <EyeOff /> : <Eye />} {revealAll ? 'Mask' : 'Reveal'}
+          </Button>
+
+          <div className="flex items-stretch">
+            <Button
+              size="sm"
+              onClick={() => setDraftOpen(true)}
+              disabled={orderedEnvs.length === 0 || draftOpen}
+              className="rounded-r-none border-r-0"
+            >
+              <Plus /> New secret
+            </Button>
+            <DropdownMenu>
+              <DropdownMenuTrigger
+                render={
+                  <Button
+                    size="sm"
+                    aria-label="More new secret options"
+                    className="rounded-l-none border-l border-accent/25 px-1.5"
+                  />
+                }
+              >
+                <ChevronDown />
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end">
+                <DropdownMenuGroup>
+                  <DropdownMenuItem onClick={onOpenImport}>
+                    <Upload /> Import .env…
+                  </DropdownMenuItem>
+                  <DropdownMenuItem onClick={() => setAddEnvOpen(true)}>
+                    <Plus /> Add environment…
+                  </DropdownMenuItem>
+                  <DropdownMenuItem
+                    onClick={() => {
+                      setDraftGenerated(generateCryptoSecret({ preset: 'hex32' }))
+                      setDraftOpen(true)
+                    }}
+                  >
+                    <Settings2 /> Generate secret
+                  </DropdownMenuItem>
+                </DropdownMenuGroup>
+              </DropdownMenuContent>
+            </DropdownMenu>
+          </div>
+        </div>
+      </div>
+
+      {envListError ? (
+        <div className="flex items-center justify-between gap-3 rounded-md border border-danger/35 bg-danger/10 px-3 py-2.5 text-xs text-danger">
+          <span>
+            {envListError instanceof Error ? envListError.message : 'Failed to list environments.'}
+          </span>
+          <Button variant="secondary" size="xs" onClick={onRetryEnvList}>
+            Retry
+          </Button>
+        </div>
+      ) : null}
+
+      {orderedEnvs.length === 0 && !isPending ? (
+        <TableShell>
+          <EmptyState
+            icon={<Plus className="size-5" />}
+            title="No environments yet"
+            description={`Add an environment such as development, staging or production to start managing secrets under ${app}.`}
+            action={
+              <Popover open={addEnvOpen} onOpenChange={setAddEnvOpen}>
+                <PopoverTrigger render={<Button size="sm" />} />
+                <PopoverContent align="start" className="w-auto p-3.5">
+                  <AddEnvPopover
+                    mount={mount}
+                    app={app}
+                    existingEnvironments={orderedEnvs}
+                    secretsByEnv={secretsByEnv}
+                    onClose={() => setAddEnvOpen(false)}
+                  />
+                </PopoverContent>
+              </Popover>
+            }
+            className="border-0"
+          />
+        </TableShell>
+      ) : isMobile ? (
+        <MobileSecretsList
           mount={mount}
           app={app}
-          target={metadataTarget}
-          environments={environments}
-          metadataByEnv={metadataByEnv}
+          env={effectiveMobileEnv}
+          environments={orderedEnvs}
+          onEnvChange={setMobileEnv}
+          items={displayItems}
+          isPending={isPending}
+          allRowsCount={allRows.length}
+          detailKey={detailKey}
+          detailRow={detailRow}
+          onToggleDetail={openDetail}
+          onOpenFolder={(path) => onSearchChange((p) => ({ ...p, path }))}
+          onResetFilters={clearFilters}
+          revealAll={revealAll}
+          revealedCells={revealedCells}
+          onToggleReveal={(env, key) =>
+            setRevealedCells((prev) => ({
+              ...prev,
+              [`${env}:${key}`]: !(prev[`${env}:${key}`] ?? revealAll),
+            }))
+          }
           capabilitiesByEnv={capabilitiesByEnv}
-          defaultEnv={metadataDefaultEnv}
+          secretsByEnv={secretsByEnv}
+          versionsByEnv={versionsByEnv}
+          metadataByEnv={metadataByEnv}
+          onStageValue={stageCell}
+          onDeleteKey={deleteKeyAcross}
+          onViewHistory={onOpenHistory}
+          onCloseDetail={() => setDetailKey(null)}
+          invalidateEnv={invalidateEnv}
+          draftOpen={draftOpen}
+          existingKeys={new Set(allRows.map((r) => r.key))}
+          scope={scope}
+          onDraftCancel={() => setDraftOpen(false)}
+          onDraftStage={(scopedKey, value) => {
+            setStaged((prev) =>
+              setStagedCellValue(
+                prev,
+                effectiveMobileEnv,
+                scopedKey,
+                value,
+                secretsByEnv[effectiveMobileEnv]?.[scopedKey],
+              ),
+            )
+            setDraftOpen(false)
+            toast.success(`Staged ${scopedKey}`)
+          }}
         />
+      ) : (
+        <TableShell>
+          <div ref={scrollRef} className="max-h-[calc(100dvh-15rem)] overflow-auto">
+            <div style={{ minWidth }}>
+              {/* header */}
+              <div
+                className="sticky top-0 z-30 grid h-10 border-b border-hairline-strong bg-surface-elevated"
+                style={{ gridTemplateColumns: gridTemplate }}
+                role="row"
+              >
+                <div className="sticky left-0 z-40 flex items-center justify-end border-r border-hairline bg-surface-elevated px-2">
+                  <span className="text-2xs font-medium tabular-nums text-fg-subtle">#</span>
+                </div>
+                <div className="sticky left-12 z-40 flex items-center border-r border-hairline-strong bg-surface-elevated px-3">
+                  <button
+                    type="button"
+                    onClick={() => setSortDesc((v) => !v)}
+                    className="inline-flex cursor-pointer items-center gap-1 text-2xs font-medium tracking-[0.04em] text-fg-muted uppercase transition-colors hover:text-fg"
+                    title="Toggle key sort"
+                  >
+                    Key
+                    {sortDesc ? <ArrowDown className="size-3" /> : <ArrowUp className="size-3" />}
+                  </button>
+                </div>
+
+                {visibleEnvs.map((env) => (
+                  <EnvHeaderCell
+                    key={env}
+                    env={env}
+                    version={versionsByEnv[env] ?? 0}
+                    caps={capabilitiesByEnv[env]}
+                    stagedCount={Object.keys(staged[env] ?? {}).length}
+                    draftOpen={draftOpen}
+                    onCopyEnv={() => void exportEnv(env, 'dotenv', 'copy')}
+                    onDownloadEnv={() => void exportEnv(env, 'dotenv', 'download')}
+                    onViewHistory={() => onOpenHistory(env)}
+                    onCompareWith={(other) => onOpenCompare(env, other)}
+                    onRename={() => onSearchChange((p) => ({ ...p, tab: 'settings' }))}
+                    onDeleteEnv={() => onDeleteEnv(env)}
+                    allEnvs={orderedEnvs}
+                  />
+                ))}
+              </div>
+
+              {draftOpen ? (
+                <DraftRow
+                  initialValue={draftGenerated ?? undefined}
+                  onConsumedInitial={() => setDraftGenerated(null)}
+                  envs={visibleEnvs}
+                  capabilitiesByEnv={capabilitiesByEnv}
+                  existingKeys={new Set(allRows.map((r) => r.key))}
+                  scope={scope}
+                  gridTemplate={gridTemplate}
+                  onCancel={() => setDraftOpen(false)}
+                  onStage={(key, values) => {
+                    setStaged((prev) => {
+                      let next = prev
+                      for (const [env, value] of Object.entries(values)) {
+                        next = setStagedCellValue(next, env, key, value, secretsByEnv[env]?.[key])
+                      }
+                      return next
+                    })
+                    setDraftOpen(false)
+                    toast.success(`Staged ${key}`)
+                  }}
+                />
+              ) : null}
+
+              {isPending ? (
+                <div aria-busy="true">
+                  {Array.from({ length: 8 }).map((_, i) => (
+                    <div
+                      key={i}
+                      className="grid h-10 items-center border-b border-hairline px-3"
+                      style={{ gridTemplateColumns: gridTemplate }}
+                    >
+                      <div className="col-span-2 flex items-center gap-3">
+                        <div className="h-3 w-8 animate-pulse rounded-sm bg-surface-hover" />
+                        <div className="h-3 w-44 animate-pulse rounded-sm bg-surface-hover" />
+                      </div>
+                      {visibleEnvs.map((env) => (
+                        <div key={env} className="px-3">
+                          <div className="h-3 w-32 animate-pulse rounded-sm bg-surface-hover" />
+                        </div>
+                      ))}
+                    </div>
+                  ))}
+                </div>
+              ) : allRows.length === 0 && orderedEnvs.length > 0 ? (
+                <div className="px-4 py-2">
+                  <EmptyState
+                    icon={<Plus className="size-5" />}
+                    title="No secrets yet"
+                    description="Add your first secret or import a .env file."
+                    action={
+                      <span className="flex gap-2">
+                        <Button size="sm" onClick={() => setDraftOpen(true)}>
+                          <Plus /> New secret
+                        </Button>
+                        <Button variant="secondary" size="sm" onClick={onOpenImport}>
+                          <Upload /> Import .env
+                        </Button>
+                      </span>
+                    }
+                    className="border-0"
+                  />
+                </div>
+              ) : displayItems.length === 0 ? (
+                <div className="flex flex-col items-start gap-2 px-6 py-12">
+                  <p className="text-sm font-medium text-fg">No keys match these filters</p>
+                  <p className="text-xs text-fg-muted">
+                    Clear search or switch the filter back to all keys.
+                  </p>
+                  <Button variant="secondary" size="sm" onClick={clearFilters}>
+                    Reset filters
+                  </Button>
+                </div>
+              ) : (
+                <div className="relative" style={{ height: rowVirtualizer.getTotalSize() }}>
+                  {rowVirtualizer.getVirtualItems().map((virtualRow) => {
+                    const item = displayItems[virtualRow.index]
+                    if (!item) return null
+                    const index = virtualRow.index
+                    return (
+                      <div
+                        key={item.id}
+                        data-index={virtualRow.index}
+                        ref={rowVirtualizer.measureElement}
+                        className="group/row absolute top-0 left-0 w-full"
+                        style={{ transform: `translateY(${virtualRow.start}px)` } as CSSProperties}
+                      >
+                        {item.kind === 'folder' ? (
+                          <button
+                            type="button"
+                            onClick={() => onSearchChange((p) => ({ ...p, path: item.fullPath }))}
+                            className="grid h-10 w-full cursor-pointer items-center border-b border-hairline text-left transition-colors hover:bg-row-hover"
+                            style={{ gridTemplateColumns: gridTemplate }}
+                          >
+                            <span className="flex items-center justify-end pr-2 text-2xs text-fg-subtle tabular-nums">
+                              {index + 1}
+                            </span>
+                            <span className="sticky left-12 flex min-w-0 items-center gap-1.5 border-r border-hairline bg-surface px-3 group-hover/row:bg-row-hover">
+                              <ChevronRight className="size-3.5 shrink-0 text-fg-subtle" />
+                              <Folder className="size-3.5 shrink-0 text-fg-subtle" />
+                              <span className="truncate font-mono text-sm">{item.name}</span>
+                            </span>
+                            {visibleEnvs.map((env) => (
+                              <span
+                                key={env}
+                                className="flex items-center justify-center border-r border-hairline text-2xs text-fg-subtle tabular-nums last:border-r-0"
+                              >
+                                {item.folderCount} {item.folderCount === 1 ? 'folder' : 'folders'} ·{' '}
+                                {item.keyCount} {item.keyCount === 1 ? 'key' : 'keys'}
+                              </span>
+                            ))}
+                          </button>
+                        ) : (
+                          <>
+                            <div
+                              className={cn(
+                                'grid h-10 border-b border-hairline transition-colors hover:bg-row-hover',
+                                detailKey === item.row.key && 'bg-row-hover',
+                              )}
+                              style={{ gridTemplateColumns: gridTemplate }}
+                              role="row"
+                            >
+                              <div className="relative flex items-center justify-center border-r border-hairline">
+                                <span className="text-2xs text-fg-subtle tabular-nums group-hover/row:opacity-0">
+                                  {index + 1}
+                                </span>
+                                <span className="absolute opacity-0 transition-opacity group-hover/row:opacity-100 focus-within:opacity-100">
+                                  <Checkbox
+                                    checked={Boolean(selectedKeys[item.row.key])}
+                                    onCheckedChange={(c) =>
+                                      setSelectedKeys((prev) => ({
+                                        ...prev,
+                                        [item.row.key]: Boolean(c),
+                                      }))
+                                    }
+                                    aria-label={`Select ${item.row.key}`}
+                                  />
+                                </span>
+                              </div>
+
+                              <div className="sticky left-12 z-10 flex min-w-0 items-center gap-1.5 border-r border-hairline-strong bg-surface px-3 group-hover/row:bg-row-hover">
+                                <button
+                                  type="button"
+                                  onClick={() => openDetail(item.row.key)}
+                                  onKeyDown={(e) => {
+                                    if (e.key === 'Enter') openDetail(item.row.key)
+                                  }}
+                                  className="flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 text-left"
+                                  title={item.row.key}
+                                >
+                                  <span className="truncate font-mono text-sm text-fg">
+                                    {item.row.key}
+                                  </span>
+                                  {item.row.diffStatus === 'differs' ? (
+                                    <Tooltip>
+                                      <TooltipTrigger
+                                        render={<span />}
+                                        className="inline-flex cursor-help"
+                                      >
+                                        <span
+                                          className="inline-block size-1.5 rounded-full bg-warning"
+                                          aria-label="Values differ across environments"
+                                        />
+                                      </TooltipTrigger>
+                                      <TooltipContent>
+                                        Values differ across environments
+                                      </TooltipContent>
+                                    </Tooltip>
+                                  ) : item.row.diffStatus === 'missing' ? (
+                                    <Tooltip>
+                                      <TooltipTrigger
+                                        render={<span />}
+                                        className="inline-flex cursor-help"
+                                      >
+                                        <span
+                                          className="inline-block size-1.5 rounded-full bg-danger"
+                                          aria-label="Missing in some environments"
+                                        />
+                                      </TooltipTrigger>
+                                      <TooltipContent>Missing in some environments</TooltipContent>
+                                    </Tooltip>
+                                  ) : null}
+                                  {item.row.description || item.row.tags.length > 0 ? (
+                                    <Tooltip>
+                                      <TooltipTrigger
+                                        render={<span />}
+                                        className="inline-flex cursor-help text-fg-subtle"
+                                      >
+                                        <StickyNote
+                                          className="size-3"
+                                          aria-label="Has description or tags"
+                                        />
+                                      </TooltipTrigger>
+                                      <TooltipContent>
+                                        <div className="max-w-xs">
+                                          {item.row.description ? (
+                                            <p>{item.row.description}</p>
+                                          ) : null}
+                                          {item.row.tags.length > 0 ? (
+                                            <p className="text-fg-muted">
+                                              {item.row.tags.join(' · ')}
+                                            </p>
+                                          ) : null}
+                                        </div>
+                                      </TooltipContent>
+                                    </Tooltip>
+                                  ) : null}
+                                </button>
+                                <RowActions className="absolute top-1/2 right-1 shrink-0 -translate-y-1/2 bg-row px-0.5 group-hover/row:bg-row-hover">
+                                  <Button
+                                    variant="ghost"
+                                    size="icon-sm"
+                                    title="Copy key name"
+                                    onClick={async () => {
+                                      try {
+                                        await navigator.clipboard.writeText(item.row.key)
+                                        toast.success('Copied key name')
+                                      } catch {
+                                        toast.error('Clipboard access denied')
+                                      }
+                                    }}
+                                  >
+                                    <Copy />
+                                  </Button>
+                                  <Button
+                                    variant="ghost"
+                                    size="icon-sm"
+                                    title="View history"
+                                    onClick={() => onOpenHistory(orderedEnvs[0] ?? '')}
+                                  >
+                                    <History />
+                                  </Button>
+                                </RowActions>
+                              </div>
+
+                              {visibleEnvs.map((env) => {
+                                const cell = item.row.cells[env]
+                                if (!cell)
+                                  return <span key={env} className="border-r border-hairline" />
+                                const cellKey = `${env}:${item.row.key}`
+                                return (
+                                  <MatrixValueCell
+                                    key={env}
+                                    row={item.row}
+                                    env={env}
+                                    cell={cell}
+                                    caps={
+                                      capabilitiesByEnv[env] ?? {
+                                        canRead: false,
+                                        canWrite: false,
+                                        canWriteMeta: false,
+                                        canDelete: false,
+                                      }
+                                    }
+                                    isRevealed={revealedCells[cellKey] ?? revealAll}
+                                    revealOnHover={revealOnHover}
+                                    isEditing={
+                                      editingCell?.key === item.row.key && editingCell.env === env
+                                    }
+                                    onToggleReveal={() =>
+                                      setRevealedCells((prev) => ({
+                                        ...prev,
+                                        [cellKey]: !(prev[cellKey] ?? revealAll),
+                                      }))
+                                    }
+                                    onStartEdit={() => setEditingCell({ key: item.row.key, env })}
+                                    onCancelEdit={() => setEditingCell(null)}
+                                    onStage={(v) => stageCell(env, item.row.key, v)}
+                                    onRevert={() => revertCell(env, item.row.key)}
+                                    onOpenDetail={() => openDetail(item.row.key, env)}
+                                  />
+                                )
+                              })}
+                            </div>
+
+                            {detailKey === item.row.key && detailRow ? (
+                              <RowDetailPanel
+                                mount={mount}
+                                app={app}
+                                row={detailRow}
+                                environments={orderedEnvs}
+                                secretsByEnv={secretsByEnv}
+                                versionsByEnv={versionsByEnv}
+                                metadataByEnv={metadataByEnv}
+                                capabilitiesByEnv={capabilitiesByEnv}
+                                onStageValue={stageCell}
+                                onDeleteKey={deleteKeyAcross}
+                                focusEnv={detailFocusEnv}
+                                onViewHistory={(env) => onOpenHistory(env)}
+                                onClose={() => setDetailKey(null)}
+                                invalidateEnv={invalidateEnv}
+                              />
+                            ) : null}
+                          </>
+                        )}
+                      </div>
+                    )
+                  })}
+                </div>
+              )}
+            </div>
+          </div>
+        </TableShell>
+      )}
+    </div>
+  )
+}
+
+/* ------------------------------------------------------------ mobile list */
+
+function MobileDraftRow({
+  env,
+  existingKeys,
+  scope,
+  onCancel,
+  onStage,
+}: {
+  env: string
+  existingKeys: Set<string>
+  scope: string
+  onCancel: () => void
+  onStage: (scopedKey: string, value: string) => void
+}) {
+  const [key, setKey] = useState('')
+  const [value, setValue] = useState('')
+  const [error, setError] = useState<string | null>(null)
+  const submit = () => {
+    const trimmed = key.trim()
+    const scopedKey = scope ? `${scope}/${trimmed}` : trimmed
+    if (!trimmed) return setError('Enter a key name.')
+    if (/\s/.test(trimmed)) return setError('Key names cannot contain spaces.')
+    if (existingKeys.has(scopedKey)) return setError(`"${scopedKey}" already exists.`)
+    onStage(scopedKey, value)
+  }
+  return (
+    <div className="space-y-2 rounded-lg border border-hairline bg-surface-elevated px-3 py-3">
+      <Input
+        autoFocus
+        value={key}
+        onChange={(e) => setKey(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter') submit()
+          if (e.key === 'Escape') onCancel()
+        }}
+        placeholder="KEY_NAME"
+        className="h-8 font-mono"
+        aria-label="New key name"
+      />
+      <Input
+        value={value}
+        onChange={(e) => setValue(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter') submit()
+          if (e.key === 'Escape') onCancel()
+        }}
+        placeholder={`Value in ${env}`}
+        className="h-8 font-mono"
+        aria-label={`Value in ${env}`}
+      />
+      {error ? <p className="text-xs text-danger">{error}</p> : null}
+      <div className="flex items-center gap-2">
+        <Button size="sm" onClick={submit} disabled={!key.trim()}>
+          Stage
+        </Button>
+        <Button variant="ghost" size="sm" onClick={onCancel}>
+          Cancel
+        </Button>
       </div>
-    </TooltipProvider>
+    </div>
+  )
+}
+
+function MobileSecretsList({
+  mount,
+  app,
+  env,
+  environments,
+  onEnvChange,
+  items,
+  isPending,
+  allRowsCount,
+  detailKey,
+  detailRow,
+  onToggleDetail,
+  onOpenFolder,
+  onResetFilters,
+  revealAll,
+  revealedCells,
+  onToggleReveal,
+  capabilitiesByEnv,
+  secretsByEnv,
+  versionsByEnv,
+  metadataByEnv,
+  onStageValue,
+  onDeleteKey,
+  onViewHistory,
+  onCloseDetail,
+  invalidateEnv,
+  draftOpen,
+  existingKeys,
+  scope,
+  onDraftCancel,
+  onDraftStage,
+}: {
+  mount: string
+  app: string
+  env: string
+  environments: string[]
+  onEnvChange: (env: string) => void
+  items: DisplayItem[]
+  isPending: boolean
+  allRowsCount: number
+  detailKey: string | null
+  detailRow: SecretMatrixRow | undefined
+  onToggleDetail: (key: string, focusEnv?: string) => void
+  onOpenFolder: (path: string) => void
+  onResetFilters: () => void
+  revealAll: boolean
+  revealedCells: Record<string, boolean>
+  onToggleReveal: (env: string, key: string) => void
+  capabilitiesByEnv: Record<string, EnvCapabilities>
+  secretsByEnv: Record<string, Record<string, string>>
+  versionsByEnv: Record<string, number>
+  metadataByEnv: Record<string, KvMetadata | null | undefined>
+  onStageValue: (env: string, key: string, value: string | null) => void
+  onDeleteKey: (row: SecretMatrixRow) => void
+  onViewHistory: (env: string, version?: number) => void
+  onCloseDetail: () => void
+  invalidateEnv: (env: string) => Promise<void> | void
+  draftOpen: boolean
+  existingKeys: Set<string>
+  scope: string
+  onDraftCancel: () => void
+  onDraftStage: (scopedKey: string, value: string) => void
+}) {
+  return (
+    <div className="space-y-3">
+      <div className="flex items-center gap-3">
+        <EnvSegmented value={env} onChange={onEnvChange} options={environments} />
+        <span className="inline-flex shrink-0 items-center gap-0.5">
+          <span className="text-xs text-fg-subtle tabular-nums">
+            {isPending ? '…' : `${allRowsCount} ${allRowsCount === 1 ? 'key' : 'keys'}`}
+          </span>
+          {!isPending && allRowsCount > 0 ? <LegendPopover /> : null}
+        </span>
+      </div>
+
+      {draftOpen ? (
+        <MobileDraftRow
+          env={env}
+          existingKeys={existingKeys}
+          scope={scope}
+          onCancel={onDraftCancel}
+          onStage={onDraftStage}
+        />
+      ) : null}
+
+      <TableShell>
+        {isPending ? (
+          <div aria-busy="true" className="divide-y divide-hairline">
+            {Array.from({ length: 5 }).map((_, i) => (
+              <div key={i} className="space-y-2 px-3 py-3">
+                <div className="h-3 w-40 animate-pulse rounded-sm bg-surface-hover" />
+                <div className="h-3 w-56 animate-pulse rounded-sm bg-surface-hover" />
+              </div>
+            ))}
+          </div>
+        ) : items.length === 0 ? (
+          <div className="flex flex-col items-start gap-2 px-3 py-8">
+            <p className="text-sm text-fg-muted">
+              {allRowsCount === 0 ? 'No secrets yet.' : 'No keys match these filters.'}
+            </p>
+            {allRowsCount > 0 ? (
+              <Button variant="secondary" size="sm" onClick={onResetFilters}>
+                Reset filters
+              </Button>
+            ) : null}
+          </div>
+        ) : (
+          <div className="divide-y divide-hairline">
+            {items.map((item) =>
+              item.kind === 'folder' ? (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => onOpenFolder(item.fullPath)}
+                  className="flex w-full cursor-pointer items-center gap-2 px-3 py-3 text-left transition-colors hover:bg-row-hover"
+                >
+                  <Folder className="size-4 shrink-0 text-fg-subtle" />
+                  <span className="min-w-0 flex-1 font-mono text-sm break-all text-fg">
+                    {item.name}
+                  </span>
+                  <span className="shrink-0 text-2xs text-fg-subtle tabular-nums">
+                    {item.folderCount} {item.folderCount === 1 ? 'folder' : 'folders'} ·{' '}
+                    {item.keyCount} {item.keyCount === 1 ? 'key' : 'keys'}
+                  </span>
+                </button>
+              ) : (
+                <MobileKeyRow
+                  key={item.id}
+                  row={item.row}
+                  env={env}
+                  caps={capabilitiesByEnv[env]}
+                  revealed={revealedCells[`${env}:${item.row.key}`] ?? revealAll}
+                  onToggleReveal={() => onToggleReveal(env, item.row.key)}
+                  isOpen={detailKey === item.row.key}
+                  onToggle={() => onToggleDetail(item.row.key, env)}
+                  detail={
+                    detailKey === item.row.key && detailRow ? (
+                      <RowDetailPanel
+                        mount={mount}
+                        app={app}
+                        row={detailRow}
+                        environments={environments}
+                        secretsByEnv={secretsByEnv}
+                        versionsByEnv={versionsByEnv}
+                        metadataByEnv={metadataByEnv}
+                        capabilitiesByEnv={capabilitiesByEnv}
+                        onStageValue={onStageValue}
+                        onDeleteKey={onDeleteKey}
+                        onViewHistory={onViewHistory}
+                        onClose={onCloseDetail}
+                        invalidateEnv={invalidateEnv}
+                      />
+                    ) : null
+                  }
+                />
+              ),
+            )}
+          </div>
+        )}
+      </TableShell>
+    </div>
+  )
+}
+
+function MobileKeyRow({
+  row,
+  env,
+  caps,
+  revealed,
+  onToggleReveal,
+  isOpen,
+  onToggle,
+  detail,
+}: {
+  row: SecretMatrixRow
+  env: string
+  caps?: EnvCapabilities
+  revealed: boolean
+  onToggleReveal: () => void
+  isOpen: boolean
+  onToggle: () => void
+  detail: React.ReactNode
+}) {
+  const cell = row.cells[env]
+  const canRead = caps?.canRead ?? false
+  // "Not set" on the value line already says what the missing dot would.
+  const showMissingDot =
+    row.diffStatus === 'missing' && !(canRead && !cell?.exists && !cell?.isDeleted)
+  return (
+    <div className="px-3 py-3">
+      <button
+        type="button"
+        onClick={onToggle}
+        className="flex w-full cursor-pointer items-start gap-1.5 text-left"
+        aria-expanded={isOpen}
+      >
+        <span className="min-w-0 flex-1 font-mono text-sm break-all text-fg">{row.key}</span>
+        {row.diffStatus === 'differs' ? (
+          <span
+            className="mt-1.5 inline-block size-1.5 shrink-0 rounded-full bg-warning"
+            title="Values differ across environments"
+            aria-label="Values differ across environments"
+          />
+        ) : showMissingDot ? (
+          <span
+            className="mt-1.5 inline-block size-1.5 shrink-0 rounded-full bg-danger"
+            title="Missing in some environments"
+            aria-label="Missing in some environments"
+          />
+        ) : null}
+        {row.description || row.tags.length > 0 ? (
+          <span
+            className="mt-0.5 inline-flex shrink-0 text-fg-subtle"
+            title={[row.description, row.tags.join(' · ')].filter(Boolean).join(' — ')}
+            aria-label="Has description or tags"
+          >
+            <StickyNote className="size-3" />
+          </span>
+        ) : null}
+      </button>
+      <div className="mt-1.5 flex items-start gap-2">
+        {!canRead ? (
+          <span className="inline-flex items-center gap-1.5 text-xs text-fg-subtle">
+            <Lock className="size-3.5" /> No read access
+          </span>
+        ) : cell?.isDeleted ? (
+          <span className="font-mono text-sm text-fg-subtle line-through">
+            {cell.value ? MASK : 'removed'}
+          </span>
+        ) : !cell?.exists ? (
+          <span className="text-xs text-fg-subtle">Not set</span>
+        ) : row.valueType === 'boolean' ? (
+          <span className="font-mono text-sm text-fg">{cell.effectiveValue}</span>
+        ) : revealed ? (
+          <span className="min-w-0 flex-1 font-mono text-sm break-all text-fg">
+            {cell.effectiveValue}
+          </span>
+        ) : (
+          <span className="min-w-0 flex-1 font-mono text-sm text-fg-subtle">{MASK}</span>
+        )}
+        {cell?.isDirty ? (
+          <span
+            className="inline-block size-1.5 shrink-0 self-center rounded-full bg-warning"
+            title="Staged change"
+            aria-label="Staged change"
+          />
+        ) : null}
+        {canRead && cell?.exists && !cell.isDeleted && row.valueType !== 'boolean' ? (
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            className="ml-auto size-5 shrink-0 self-start"
+            aria-label={revealed ? `Mask ${row.key} in ${env}` : `Reveal ${row.key} in ${env}`}
+            onClick={onToggleReveal}
+          >
+            {revealed ? <EyeOff /> : <Eye />}
+          </Button>
+        ) : null}
+      </div>
+      {detail ? <div className="-mx-3 mt-3">{detail}</div> : null}
+    </div>
+  )
+}
+
+function EnvHeaderCell({
+  env,
+  version,
+  caps,
+  stagedCount,
+  draftOpen,
+  onCopyEnv,
+  onDownloadEnv,
+  onViewHistory,
+  onCompareWith,
+  onRename,
+  onDeleteEnv,
+  allEnvs,
+}: {
+  env: string
+  version: number
+  caps?: EnvCapabilities
+  stagedCount: number
+  draftOpen: boolean
+  onCopyEnv: () => void
+  onDownloadEnv: () => void
+  onViewHistory: () => void
+  onCompareWith: (other: string) => void
+  onRename: () => void
+  onDeleteEnv: () => void
+  allEnvs: string[]
+}) {
+  const canRead = caps?.canRead ?? false
+  void draftOpen
+  return (
+    <div
+      className={cn(
+        'relative flex h-full min-w-0 items-center gap-1.5 border-t-2 border-r border-hairline px-3',
+        envRuleClass(env),
+      )}
+    >
+      {!canRead ? (
+        <Lock className="size-3.5 shrink-0 text-fg-subtle" aria-label="No read access" />
+      ) : stagedCount > 0 ? (
+        <CircleDot className="size-3.5 shrink-0 text-warning" aria-label="Has staged edits" />
+      ) : null}
+      <span className="truncate text-sm font-medium text-fg">{env}</span>
+      <span className="font-mono text-2xs text-fg-subtle tabular-nums">v{version}</span>
+      <span className="ml-auto">
+        <DropdownMenu>
+          <DropdownMenuTrigger
+            render={
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                aria-label={`${env} actions`}
+                className="text-fg-subtle"
+              />
+            }
+          >
+            <ChevronDown />
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end" className="min-w-52">
+            <DropdownMenuGroup>
+              <DropdownMenuLabel>{env}</DropdownMenuLabel>
+              <DropdownMenuItem onClick={onCopyEnv} disabled={!canRead}>
+                <Copy /> Copy as .env
+              </DropdownMenuItem>
+              <DropdownMenuItem onClick={onDownloadEnv} disabled={!canRead}>
+                <Download /> Download .env
+              </DropdownMenuItem>
+              <DropdownMenuItem onClick={onViewHistory}>
+                <History /> View history
+              </DropdownMenuItem>
+            </DropdownMenuGroup>
+            <DropdownMenuSeparator />
+            <DropdownMenuGroup>
+              <DropdownMenuLabel>Compare with…</DropdownMenuLabel>
+              {allEnvs
+                .filter((e) => e !== env)
+                .map((other) => (
+                  <DropdownMenuItem key={other} onClick={() => onCompareWith(other)}>
+                    <span className={cn('size-1.5 rounded-full', envDotClass(other))} /> {other}
+                  </DropdownMenuItem>
+                ))}
+            </DropdownMenuGroup>
+            <DropdownMenuSeparator />
+            <DropdownMenuGroup>
+              <DropdownMenuItem onClick={onRename}>Rename in Settings</DropdownMenuItem>
+              <DropdownMenuItem destructive onClick={onDeleteEnv}>
+                <Trash2 /> Delete environment
+              </DropdownMenuItem>
+            </DropdownMenuGroup>
+          </DropdownMenuContent>
+        </DropdownMenu>
+      </span>
+    </div>
+  )
+}
+
+interface MatrixValueCellProps {
+  row: SecretMatrixRow
+  env: string
+  cell: SecretCellState
+  caps: EnvCapabilities
+  isRevealed: boolean
+  revealOnHover: boolean
+  isEditing: boolean
+  onToggleReveal: () => void
+  onStartEdit: () => void
+  onCancelEdit: () => void
+  onStage: (value: string | null) => void
+  onRevert: () => void
+  onOpenDetail: () => void
+}
+
+function MatrixValueCell({
+  row,
+  env,
+  cell,
+  caps,
+  isRevealed,
+  revealOnHover,
+  isEditing,
+  onToggleReveal,
+  onStartEdit,
+  onCancelEdit,
+  onStage,
+  onRevert,
+  onOpenDetail,
+}: MatrixValueCellProps) {
+  const [peek, setPeek] = useState(false)
+  const [copied, setCopied] = useState(false)
+
+  const copy = async () => {
+    if (cell.effectiveValue === undefined) return
+    try {
+      await navigator.clipboard.writeText(cell.effectiveValue)
+      setCopied(true)
+      window.setTimeout(() => setCopied(false), 1200)
+      toast.success(`Copied ${row.key} (${env})`)
+    } catch {
+      toast.error('Clipboard access denied')
+    }
+  }
+
+  // Staged cells are signalled by the tint alone; a dot pinned to the far
+  // right edge reads as detached from the value.
+  const stagedTint = cell.isDirty ? 'bg-warning/10' : ''
+
+  if (!caps.canRead) {
+    return (
+      <div
+        className={cn(
+          'relative flex h-full min-w-0 items-center gap-1.5 border-r border-hairline px-3 text-2xs text-fg-subtle',
+          stagedTint,
+        )}
+      >
+        <Lock className="size-3 shrink-0" /> <span className="truncate">No read access</span>
+      </div>
+    )
+  }
+
+  if (cell.isDeleted) {
+    return (
+      <div className="relative flex h-full min-w-0 items-center justify-between gap-2 border-r border-hairline bg-danger/10 px-3">
+        <span className="min-w-0 truncate font-mono text-xs text-fg-subtle line-through">
+          {cell.value ? MASK : 'removed'}
+        </span>
+        <Button variant="ghost" size="xs" onClick={onRevert}>
+          <Undo2 /> Undo
+        </Button>
+      </div>
+    )
+  }
+
+  if (!cell.exists && !isEditing) {
+    return (
+      <div
+        className={cn(
+          'group/cell relative flex h-full min-w-0 items-center gap-2 border-r border-hairline px-3',
+          stagedTint,
+        )}
+      >
+        <span className="text-sm text-fg-subtle">—</span>
+        {caps.canWrite ? (
+          <Button
+            variant="ghost"
+            size="xs"
+            onClick={() => (row.valueType === 'boolean' ? onStage('false') : onStartEdit())}
+            className="opacity-0 transition-opacity group-hover/cell:opacity-100"
+          >
+            <Plus /> Set
+          </Button>
+        ) : null}
+      </div>
+    )
+  }
+
+  if (row.valueType === 'boolean' && !isEditing) {
+    const isTrue = cell.effectiveValue?.trim().toLowerCase() === 'true'
+    return (
+      <div
+        className={cn(
+          'group/cell relative flex h-full min-w-0 items-center justify-between gap-2 border-r border-hairline px-3',
+          stagedTint,
+        )}
+      >
+        <span className="flex items-center gap-2">
+          <Switch
+            size="sm"
+            checked={isTrue}
+            disabled={!caps.canWrite}
+            onCheckedChange={(c) => caps.canWrite && onStage(c ? 'true' : 'false')}
+            aria-label={`Toggle ${row.key} in ${env}`}
+          />
+          <span className="font-mono text-sm text-fg">{isTrue ? 'true' : 'false'}</span>
+        </span>
+        <span className="flex items-center gap-0.5 opacity-0 transition-opacity group-hover/cell:opacity-100 focus-within:opacity-100">
+          {!caps.canWrite ? (
+            <Lock className="size-3 text-fg-subtle" aria-label="Read-only" />
+          ) : null}
+          <Button variant="ghost" size="icon-sm" onClick={() => void copy()} title="Copy value">
+            {copied ? <Check /> : <Copy />}
+          </Button>
+          {cell.isDirty ? (
+            <Button variant="ghost" size="icon-sm" onClick={onRevert} title="Revert staged edit">
+              <Undo2 />
+            </Button>
+          ) : null}
+          {caps.canWrite ? (
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              onClick={() => onStage(null)}
+              title="Stage deletion"
+              className="hover:text-danger"
+            >
+              <Trash2 />
+            </Button>
+          ) : null}
+        </span>
+      </div>
+    )
+  }
+
+  if (isEditing) {
+    return (
+      <InlineEditor
+        initialValue={cell.effectiveValue ?? ''}
+        onCommit={(v) => {
+          onStage(v)
+          onCancelEdit()
+        }}
+        onCancel={onCancelEdit}
+        onExpand={onOpenDetail}
+      />
+    )
+  }
+
+  const effective = cell.effectiveValue ?? ''
+  const showPlain = isRevealed || (revealOnHover && peek)
+  const isRich = row.valueType === 'json' || row.valueType === 'multiline'
+  const openEditor = () => {
+    if (!caps.canWrite) return
+    if (isRich) onOpenDetail()
+    else onStartEdit()
+  }
+
+  return (
+    <div
+      className={cn(
+        'group/cell relative flex h-full min-w-0 items-center gap-1 border-r border-hairline px-3',
+        stagedTint,
+      )}
+      onMouseEnter={() => revealOnHover && setPeek(true)}
+      onMouseLeave={() => setPeek(false)}
+    >
+      <button
+        type="button"
+        onClick={openEditor}
+        disabled={!caps.canWrite}
+        title={
+          caps.canWrite ? (isRich ? 'Open detail editor' : 'Edit inline') : 'Read-only environment'
+        }
+        className={cn(
+          'min-w-0 flex-1 truncate text-left font-mono text-sm',
+          showPlain ? 'text-fg' : 'text-fg-subtle',
+          caps.canWrite ? 'cursor-text' : 'cursor-default',
+          effective === '' && showPlain && 'text-fg-subtle',
+        )}
+      >
+        {effective === '' ? '(empty)' : showPlain ? effective.replace(/\s+/g, ' ') : MASK}
+      </button>
+      <span className="flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity group-hover/cell:opacity-100 focus-within:opacity-100">
+        {!caps.canWrite ? <Lock className="size-3 text-fg-subtle" aria-label="Read-only" /> : null}
+        <Button
+          variant="ghost"
+          size="icon-sm"
+          onClick={onToggleReveal}
+          title={isRevealed ? 'Mask value' : 'Reveal value'}
+        >
+          {showPlain ? <EyeOff /> : <Eye />}
+        </Button>
+        <Button variant="ghost" size="icon-sm" onClick={() => void copy()} title="Copy value">
+          {copied ? <Check /> : <Copy />}
+        </Button>
+        {caps.canWrite ? (
+          <Button variant="ghost" size="icon-sm" onClick={openEditor} title="Edit value">
+            <Maximize2 className="rotate-90" />
+          </Button>
+        ) : null}
+        {cell.isDirty ? (
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            onClick={onRevert}
+            title="Revert staged edit"
+            className="text-warning"
+          >
+            <Undo2 />
+          </Button>
+        ) : null}
+        {caps.canWrite ? (
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            onClick={() => onStage(null)}
+            title="Stage deletion"
+            className="hover:text-danger"
+          >
+            <Trash2 />
+          </Button>
+        ) : null}
+      </span>
+    </div>
+  )
+}
+
+function InlineEditor({
+  initialValue,
+  onCommit,
+  onCancel,
+  onExpand,
+}: {
+  initialValue: string
+  onCommit: (v: string) => void
+  onCancel: () => void
+  onExpand: () => void
+}) {
+  const [draft, setDraft] = useState(initialValue)
+  const committedRef = useRef(false)
+  const commit = () => {
+    if (committedRef.current) return
+    committedRef.current = true
+    onCommit(draft)
+  }
+  return (
+    <div className="flex h-full min-w-0 items-center gap-1 border-r border-hairline bg-surface px-1.5">
+      <Input
+        autoFocus
+        value={draft}
+        onChange={(e) => setDraft(e.target.value)}
+        onBlur={commit}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' && e.shiftKey) {
+            e.preventDefault()
+            committedRef.current = true
+            onExpand()
+          } else if (e.key === 'Enter') {
+            e.preventDefault()
+            commit()
+          } else if (e.key === 'Escape') {
+            e.preventDefault()
+            committedRef.current = true
+            onCancel()
+          }
+        }}
+        className="h-7 min-w-0 flex-1 border-accent/50 bg-canvas px-2 font-mono text-xs"
+        placeholder="Secret value…"
+      />
+      <Button
+        variant="ghost"
+        size="icon-sm"
+        onMouseDown={(e) => e.preventDefault()}
+        onClick={commit}
+        title="Stage (Enter)"
+        className="text-accent"
+      >
+        <Check />
+      </Button>
+      <Button
+        variant="ghost"
+        size="icon-sm"
+        onMouseDown={(e) => e.preventDefault()}
+        onClick={() => {
+          committedRef.current = true
+          onCancel()
+        }}
+        title="Cancel (Esc)"
+      >
+        <X />
+      </Button>
+      <Button
+        variant="ghost"
+        size="icon-sm"
+        onMouseDown={(e) => e.preventDefault()}
+        onClick={onExpand}
+        title="Expand (Shift+Enter)"
+      >
+        <Maximize2 className="rotate-90" />
+      </Button>
+    </div>
+  )
+}
+
+function DraftRow({
+  initialValue,
+  onConsumedInitial,
+  envs,
+  capabilitiesByEnv,
+  existingKeys,
+  scope,
+  gridTemplate,
+  onCancel,
+  onStage,
+}: {
+  initialValue?: string
+  onConsumedInitial?: () => void
+  envs: string[]
+  capabilitiesByEnv: Record<string, EnvCapabilities>
+  existingKeys: Set<string>
+  scope: string
+  gridTemplate: string
+  onCancel: () => void
+  onStage: (key: string, values: Record<string, string>) => void
+}) {
+  const [key, setKey] = useState('')
+  const [values, setValues] = useState<Record<string, string>>(() =>
+    initialValue && envs[0] ? { [envs[0]]: initialValue } : {},
+  )
+  useEffect(() => {
+    if (initialValue) onConsumedInitial?.()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+  const [enabled, setEnabled] = useState<Record<string, boolean>>(() =>
+    Object.fromEntries(envs.map((e) => [e, true])),
+  )
+  const [error, setError] = useState<string | null>(null)
+
+  const submit = () => {
+    const trimmed = key.trim()
+    const scopedKey = scope ? `${scope}/${trimmed}` : trimmed
+    if (!trimmed) return setError('Enter a key name.')
+    if (/\s/.test(trimmed)) return setError('Key names cannot contain spaces.')
+    if (existingKeys.has(scopedKey)) return setError(`"${scopedKey}" already exists.`)
+    const stagedValues: Record<string, string> = {}
+    for (const env of envs) {
+      if (!enabled[env]) continue
+      if (capabilitiesByEnv[env] && !capabilitiesByEnv[env].canWrite) continue
+      stagedValues[env] = values[env] ?? ''
+    }
+    if (Object.keys(stagedValues).length === 0)
+      return setError('Enable at least one writable environment.')
+    onStage(scopedKey, stagedValues)
+  }
+
+  return (
+    <div className="border-b border-hairline bg-surface-elevated">
+      <div className="grid h-12 items-center" style={{ gridTemplateColumns: gridTemplate }}>
+        <span className="flex items-center justify-center text-2xs text-fg-subtle">new</span>
+        <span className="sticky left-12 flex items-center gap-1.5 border-r border-hairline-strong bg-surface-elevated px-3">
+          <Input
+            autoFocus
+            value={key}
+            onChange={(e) => setKey(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') void submit()
+              if (e.key === 'Escape') onCancel()
+            }}
+            placeholder="KEY_NAME"
+            className="h-7 font-mono text-xs"
+            aria-label="New key name"
+          />
+          <Button size="sm" onClick={submit}>
+            Stage
+          </Button>
+          <Button variant="ghost" size="sm" onClick={onCancel}>
+            Esc
+          </Button>
+        </span>
+        {envs.map((env) => (
+          <span
+            key={env}
+            className="flex min-w-0 items-center gap-1 border-r border-hairline px-2 last:border-r-0"
+          >
+            <Checkbox
+              checked={Boolean(enabled[env])}
+              onCheckedChange={(c) => setEnabled((p) => ({ ...p, [env]: Boolean(c) }))}
+              aria-label={`Include ${env}`}
+            />
+            <Input
+              value={values[env] ?? ''}
+              disabled={!enabled[env]}
+              onChange={(e) => setValues((p) => ({ ...p, [env]: e.target.value }))}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') void submit()
+                if (e.key === 'Escape') onCancel()
+              }}
+              placeholder={`Value in ${env}`}
+              className="h-7 min-w-0 flex-1 font-mono text-xs"
+              aria-label={`Value in ${env}`}
+            />
+            <SecretGeneratorPopover
+              align="end"
+              triggerSize="icon-sm"
+              onApply={(v) => setValues((p) => ({ ...p, [env]: v }))}
+            />
+          </span>
+        ))}
+      </div>
+      {error ? <p className="px-3 pb-2 text-xs text-danger">{error}</p> : null}
+    </div>
   )
 }

@@ -255,4 +255,29 @@ describe('OpenBaoClient live integration', () => {
       await rootClient.revokeLease(creds.leaseId)
     }
   })
+
+  test('loginUserpass() authenticates seeded engineer user and cleans up via revokeSelf', async () => {
+    const anonClient = new OpenBaoClient({ baseUrl: BAO_URL })
+    const auth = await anonClient.loginUserpass({
+      mount: 'userpass',
+      username: 'engineer',
+      password: 'openbao-dev',
+    })
+
+    expect(auth.client_token.length).toBeGreaterThan(0)
+    expect(auth.policies).toContain('developer-standard')
+    expect(auth.metadata?.username).toBe('engineer')
+
+    const userClient = new OpenBaoClient({
+      baseUrl: BAO_URL,
+      token: auth.client_token,
+    })
+
+    try {
+      const self = await userClient.lookupSelf()
+      expect(self.policies).toContain('developer-standard')
+    } finally {
+      await userClient.revokeSelf()
+    }
+  })
 })

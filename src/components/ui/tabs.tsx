@@ -8,7 +8,7 @@ export function TabsList({ className, ...props }: React.ComponentProps<typeof Ba
   return (
     <BaseTabs.List
       className={cn(
-        'inline-flex items-center gap-1 rounded-xl border border-hairline bg-canvas/70 p-1',
+        'inline-flex h-8 items-center gap-0.5 rounded-md border border-hairline bg-surface p-0.5',
         className,
       )}
       {...props}
@@ -20,7 +20,7 @@ export function TabsTrigger({ className, ...props }: React.ComponentProps<typeof
   return (
     <BaseTabs.Tab
       className={cn(
-        'inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium text-fg-muted transition-all outline-none select-none hover:text-fg focus-visible:ring-2 focus-visible:ring-accent/50 data-[active]:bg-surface-elevated data-[active]:text-fg data-[active]:shadow-xs',
+        'inline-flex h-full cursor-pointer items-center justify-center gap-1.5 rounded-sm px-2.5 text-xs font-medium text-fg-muted transition-colors outline-none select-none hover:text-fg focus-visible:ring-2 focus-visible:ring-accent/40 data-[active]:bg-surface-hover data-[active]:text-fg [&_svg]:size-3.5',
         className,
       )}
       {...props}
@@ -29,5 +29,5 @@ export function TabsTrigger({ className, ...props }: React.ComponentProps<typeof
 }
 
 export function TabsContent({ className, ...props }: React.ComponentProps<typeof BaseTabs.Panel>) {
-  return <BaseTabs.Panel className={cn('mt-3 outline-none', className)} {...props} />
+  return <BaseTabs.Panel className={cn('mt-4 outline-none', className)} {...props} />
 }

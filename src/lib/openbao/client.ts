@@ -315,6 +315,31 @@ export class OpenBaoClient {
     return res.auth
   }
 
+  async loginUserpass(params: {
+    mount?: string
+    username: string
+    password: string
+  }): Promise<BaoAuth> {
+    const mount = this.encodePathSegments(
+      normalizeMountPath(params.mount || 'userpass'),
+      'auth/userpass/login',
+    )
+    const trimmedUsername = params.username.trim()
+    if (!trimmedUsername) {
+      throw new OpenBaoError(400, ['Username is required'], 'auth/userpass/login')
+    }
+    const username = encodeURIComponent(trimmedUsername)
+    const path = `auth/${mount}/login/${username}`
+    const res = await this.requestEnvelope(path, z.unknown(), {
+      method: 'POST',
+      body: { password: params.password },
+    })
+    if (!res.auth || !res.auth.client_token) {
+      throw new OpenBaoError(401, ['Userpass login did not return a client token'], path)
+    }
+    return res.auth
+  }
+
   async uiMounts(): Promise<UiMountsData> {
     const res = await this.requestEnvelope('sys/internal/ui/mounts', uiMountsDataSchema)
     return res.data ?? { secret: {}, auth: {} }
@@ -581,6 +606,78 @@ export class OpenBaoClient {
     await this.requestRaw(`${cleanMount}/metadata/${cleanPath}`, {
       method: 'DELETE',
     })
+  }
+
+  // -------------------------------------------------------------------------
+  // Response Wrapping (sys/wrapping)
+  // -------------------------------------------------------------------------
+
+  async wrapSecret(params: {
+    data: Record<string, string>
+    ttl: string
+  }): Promise<{ token: string; ttl: number; creationTime: string }> {
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' }
+    if (this.token) headers['X-Vault-Token'] = this.token
+    if (this.namespace) headers['X-Vault-Namespace'] = this.namespace
+    headers['X-Vault-Wrap-TTL'] = params.ttl
+    const res = await fetch(this.buildUrl('sys/wrapping/wrap'), {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ data: params.data }),
+    })
+    const json: unknown = await res.json().catch(() => null)
+    if (!res.ok) {
+      const parsedErr = baoErrorPayloadSchema.safeParse(json)
+      throw new OpenBaoError(
+        res.status,
+        parsedErr.success ? parsedErr.data.errors : [],
+        'sys/wrapping/wrap',
+      )
+    }
+    const wrapInfoSchema = z.object({
+      wrap_info: z
+        .object({
+          token: z.string(),
+          ttl: z.number().optional(),
+          creation_time: z.string().optional(),
+        })
+        .nullable()
+        .optional(),
+    })
+    const parsed = wrapInfoSchema.parse(json)
+    const token = parsed.wrap_info?.token
+    if (!token) {
+      throw new OpenBaoError(500, ['Empty wrapping token response'], 'sys/wrapping/wrap')
+    }
+    return {
+      token,
+      ttl: parsed.wrap_info?.ttl ?? 0,
+      creationTime: parsed.wrap_info?.creation_time ?? '',
+    }
+  }
+
+  async unwrapSecret(wrappingToken: string): Promise<Record<string, string>> {
+    const unwrapClient = new OpenBaoClient({
+      baseUrl: this.baseUrl,
+      token: wrappingToken,
+      namespace: this.namespace,
+      onUnauthorized: this.onUnauthorized,
+    })
+    const res = await unwrapClient.requestEnvelope('sys/wrapping/unwrap', z.unknown(), {
+      method: 'POST',
+      body: {},
+    })
+    const rawData = res.data
+    if (!rawData || typeof rawData !== 'object') return {}
+    const nested = (rawData as Record<string, unknown>).data
+    const data =
+      nested && typeof nested === 'object' ? nested : (rawData as Record<string, unknown>)
+    const result: Record<string, string> = {}
+    for (const [key, value] of Object.entries(data)) {
+      if (value === null || value === undefined) continue
+      result[key] = typeof value === 'string' ? value : JSON.stringify(value)
+    }
+    return result
   }
 
   // -------------------------------------------------------------------------
@@ -868,6 +965,141 @@ export class OpenBaoClient {
       password: res.data.password,
     }
   }
+
+  // --- Access control (identities, auth methods, sys mounts) — added block ---
+  async listIdentityEntities(): Promise<IdentityEntitySummary[]> {
+    try {
+      const res = await this.requestEnvelope(
+        'identity/entity/id?list=true',
+        z.record(z.string(), z.unknown()),
+      )
+      return parseIdentityEntityList(res.data)
+    } catch (err) {
+      if (err instanceof OpenBaoError && err.isNotFound) return []
+      throw err
+    }
+  }
+
+  async readIdentityEntity(id: string): Promise<IdentityEntityDetail> {
+    const res = await this.requestEnvelope(
+      `identity/entity/id/${encodeURIComponent(id)}`,
+      z.record(z.string(), z.unknown()),
+    )
+    if (!res.data) {
+      throw new OpenBaoError(404, ['Identity entity not found'], `identity/entity/id/${id}`)
+    }
+    return parseIdentityEntityDetail(res.data)
+  }
+
+  async listIdentityGroups(): Promise<IdentityGroupSummary[]> {
+    try {
+      const res = await this.requestEnvelope(
+        'identity/group/id?list=true',
+        z.record(z.string(), z.unknown()),
+      )
+      return parseIdentityGroupList(res.data)
+    } catch (err) {
+      if (err instanceof OpenBaoError && err.isNotFound) return []
+      throw err
+    }
+  }
+
+  async readIdentityGroup(id: string): Promise<IdentityGroupDetail> {
+    const res = await this.requestEnvelope(
+      `identity/group/id/${encodeURIComponent(id)}`,
+      z.record(z.string(), z.unknown()),
+    )
+    if (!res.data) {
+      throw new OpenBaoError(404, ['Identity group not found'], `identity/group/id/${id}`)
+    }
+    return parseIdentityGroupDetail(res.data)
+  }
+
+  async listAuthMethods(): Promise<AuthMethodEntry[]> {
+    const res = await this.requestEnvelope('sys/auth', z.record(z.string(), z.unknown()))
+    return parseMountRecordList(res.data, 'auth')
+  }
+
+  async listSysMounts(): Promise<SysMountEntry[]> {
+    const res = await this.requestEnvelope('sys/mounts', z.record(z.string(), z.unknown()))
+    return parseMountRecordList(res.data, 'sys')
+  }
+  // --- End Access control added block ---
+
+  // --- Critique round 1 added block (identity group create) ---
+  async createIdentityGroup(name: string): Promise<void> {
+    await this.requestRaw('identity/group', {
+      method: 'POST',
+      body: { name },
+    })
+  }
+  // --- End critique round 1 added block ---
+
+  // --- Engines added block (Transit rewrap, PKI issuer/CRL) ---
+
+  async transitRewrap(mount: string, key: string, ciphertext: string, contextB64?: string) {
+    const cleanMount = normalizeMountPath(mount)
+    const res = await this.requestEnvelope(
+      `${cleanMount}/rewrap/${encodeURIComponent(key)}`,
+      z.object({
+        ciphertext: z.string(),
+        key_version: z.number().optional(),
+      }),
+      {
+        method: 'POST',
+        body: {
+          ciphertext,
+          ...(contextB64 ? { context: contextB64 } : {}),
+        },
+      },
+    )
+    if (!res.data) {
+      throw new OpenBaoError(500, ['Empty transit rewrap response'], `${cleanMount}/rewrap/${key}`)
+    }
+    return res.data
+  }
+
+  async readPkiIssuer(mount: string, issuer = 'default') {
+    const cleanMount = normalizeMountPath(mount)
+    const res = await this.requestEnvelope(
+      `${cleanMount}/issuer/${encodeURIComponent(issuer)}`,
+      z.object({
+        certificate: z.string(),
+        ca_chain: z.array(z.string()).optional(),
+        issuer_id: z.string().optional(),
+        issuer_name: z.string().optional(),
+        crl_distribution_points: z.array(z.string()).optional(),
+        ocsp_servers: z.array(z.string()).optional(),
+        usage: z.string().optional(),
+      }),
+    )
+    if (!res.data) {
+      throw new OpenBaoError(404, ['PKI issuer not found'], `${cleanMount}/issuer/${issuer}`)
+    }
+    return res.data
+  }
+
+  async readPkiCrlPem(mount: string): Promise<string> {
+    const cleanMount = normalizeMountPath(mount)
+    const apiPath = `${cleanMount}/crl/pem`
+    const headers: Record<string, string> = {}
+    if (this.token) headers['X-Vault-Token'] = this.token
+    if (this.namespace) headers['X-Vault-Namespace'] = this.namespace
+    const res = await fetch(this.buildUrl(apiPath), { headers })
+    const text = await res.text()
+    if (!res.ok) {
+      let errors: string[] = []
+      try {
+        const parsed = baoErrorPayloadSchema.safeParse(JSON.parse(text))
+        if (parsed.success) errors = parsed.data.errors
+      } catch {
+        errors = []
+      }
+      throw new OpenBaoError(res.status, errors, apiPath)
+    }
+    return text
+  }
+  // --- End Engines added block ---
 }
 
 export function encodeUtf8Base64(value: string): string {
@@ -887,3 +1119,213 @@ export function decodeUtf8Base64(b64: string): string {
   }
   return new TextDecoder().decode(bytes)
 }
+
+// --- Access control types & parsing — added block (sys/policies write/delete already exist above) ---
+export interface IdentityAlias {
+  id: string
+  name: string
+  mountPath: string
+  mountType: string
+}
+
+export interface IdentityEntitySummary {
+  id: string
+  name: string
+  aliases: IdentityAlias[]
+}
+
+export interface IdentityEntityDetail {
+  id: string
+  name: string
+  policies: string[]
+  aliases: IdentityAlias[]
+  disabled: boolean
+  metadata: Record<string, string>
+  groupIds: string[]
+}
+
+export interface IdentityGroupSummary {
+  id: string
+  name: string
+  type: string
+  aliasName: string
+  memberEntityIds: string[]
+  memberGroupIds: string[]
+}
+
+export interface IdentityGroupDetail {
+  id: string
+  name: string
+  type: string
+  alias: string
+  policies: string[]
+  memberEntityIds: string[]
+  memberGroupIds: string[]
+  disabled: boolean
+}
+
+export interface AuthMethodEntry {
+  path: string
+  type: string
+  description: string
+  accessor: string
+  defaultLeaseTtl: number
+  maxLeaseTtl: number
+  local: boolean
+  sealWrap: boolean
+}
+
+export interface SysMountEntry {
+  path: string
+  type: string
+  description: string
+  accessor: string
+  pluginVersion: string
+  runningPluginVersion: string
+  defaultLeaseTtl: number
+  maxLeaseTtl: number
+  local: boolean
+  sealWrap: boolean
+  optionsVersion: string
+}
+
+function asRecord(value: unknown): Record<string, unknown> {
+  return value && typeof value === 'object' && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : {}
+}
+
+function asString(value: unknown): string {
+  return typeof value === 'string' ? value : ''
+}
+
+function asNumber(value: unknown): number {
+  return typeof value === 'number' && Number.isFinite(value) ? value : 0
+}
+
+function asStringArray(value: unknown): string[] {
+  if (!Array.isArray(value)) return []
+  return value.filter((item): item is string => typeof item === 'string')
+}
+
+function asStringRecord(value: unknown): Record<string, string> {
+  const out: Record<string, string> = {}
+  for (const [key, val] of Object.entries(asRecord(value))) {
+    if (typeof val === 'string') out[key] = val
+  }
+  return out
+}
+
+function parseIdentityAliases(value: unknown): IdentityAlias[] {
+  if (!Array.isArray(value)) return []
+  return value.map((item) => {
+    const rec = asRecord(item)
+    return {
+      id: asString(rec.id),
+      name: asString(rec.name),
+      mountPath: asString(rec.mount_path),
+      mountType: asString(rec.mount_type),
+    }
+  })
+}
+
+function parseIdentityEntityList(data: Record<string, unknown> | null): IdentityEntitySummary[] {
+  if (!data) return []
+  const keys = asStringArray(data.keys)
+  const keyInfo = asRecord(data.key_info)
+  const ids = keys.length > 0 ? keys : Object.keys(keyInfo)
+  return ids
+    .map((id) => {
+      const info = asRecord(keyInfo[id])
+      return {
+        id,
+        name: asString(info.name) || id,
+        aliases: parseIdentityAliases(info.aliases),
+      }
+    })
+    .sort((a, b) => a.name.localeCompare(b.name))
+}
+
+function parseIdentityEntityDetail(data: Record<string, unknown>): IdentityEntityDetail {
+  return {
+    id: asString(data.id),
+    name: asString(data.name),
+    policies: asStringArray(data.policies),
+    aliases: parseIdentityAliases(data.aliases),
+    disabled: data.disabled === true,
+    metadata: asStringRecord(data.metadata),
+    groupIds: asStringArray(data.group_ids),
+  }
+}
+
+function parseGroupAlias(value: unknown): string {
+  const rec = asRecord(value)
+  return asString(rec.name)
+}
+
+function parseIdentityGroupList(data: Record<string, unknown> | null): IdentityGroupSummary[] {
+  if (!data) return []
+  const keys = asStringArray(data.keys)
+  const keyInfo = asRecord(data.key_info)
+  const ids = keys.length > 0 ? keys : Object.keys(keyInfo)
+  return ids
+    .map((id) => {
+      const info = asRecord(keyInfo[id])
+      return {
+        id,
+        name: asString(info.name) || id,
+        type: asString(info.type),
+        aliasName: parseGroupAlias(info.alias),
+        memberEntityIds: asStringArray(info.member_entity_ids),
+        memberGroupIds: asStringArray(info.member_group_ids),
+      }
+    })
+    .sort((a, b) => a.name.localeCompare(b.name))
+}
+
+function parseIdentityGroupDetail(data: Record<string, unknown>): IdentityGroupDetail {
+  return {
+    id: asString(data.id),
+    name: asString(data.name),
+    type: asString(data.type),
+    alias: parseGroupAlias(data.alias),
+    policies: asStringArray(data.policies),
+    memberEntityIds: asStringArray(data.member_entity_ids),
+    memberGroupIds: asStringArray(data.member_group_ids),
+    disabled: data.disabled === true,
+  }
+}
+
+function parseMountRecordList(
+  data: Record<string, unknown> | null,
+  kind: 'auth' | 'sys',
+): AuthMethodEntry[] & SysMountEntry[] {
+  void kind
+  if (!data) return [] as AuthMethodEntry[] & SysMountEntry[]
+  const entries = Object.entries(data)
+    .map(([path, raw]) => {
+      const rec = asRecord(raw)
+      const config = asRecord(rec.config)
+      const options = rec.options
+      const optionsVersion =
+        options && typeof options === 'object' && !Array.isArray(options)
+          ? String((options as Record<string, unknown>).version ?? '')
+          : ''
+      return {
+        path,
+        type: asString(rec.type),
+        description: asString(rec.description),
+        accessor: asString(rec.accessor),
+        pluginVersion: asString(rec.plugin_version),
+        runningPluginVersion: asString(rec.running_plugin_version),
+        defaultLeaseTtl: asNumber(config.default_lease_ttl),
+        maxLeaseTtl: asNumber(config.max_lease_ttl),
+        local: rec.local === true,
+        sealWrap: rec.seal_wrap === true,
+        optionsVersion,
+      }
+    })
+    .sort((a, b) => a.path.localeCompare(b.path))
+  return entries as AuthMethodEntry[] & SysMountEntry[]
+}
+// --- End Access control added block ---

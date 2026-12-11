@@ -1,23 +1,12 @@
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 import { useForm } from '@tanstack/react-form'
 import { useQuery } from '@tanstack/react-query'
 import { createFileRoute, redirect, useRouter } from '@tanstack/react-router'
-import {
-  ArrowRight,
-  CheckCircle2,
-  Eye,
-  EyeOff,
-  Fingerprint,
-  KeyRound,
-  Lock,
-  Shield,
-  Sparkles,
-} from 'lucide-react'
+import { Eye, EyeOff, ExternalLink } from 'lucide-react'
 import { toast } from 'sonner'
 import { z } from 'zod'
-import { Badge } from '@/components/ui/badge'
+import { BrandMark } from '@/components/layout/app-shell'
 import { Button } from '@/components/ui/button'
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
@@ -29,19 +18,26 @@ import {
 } from '@/features/auth/auth-store'
 import { OpenBaoClient, OpenBaoError } from '@/lib/openbao/client'
 import { baoQueries } from '@/lib/openbao/queries'
-import { formatFormError, sanitizeRedirectPath } from '@/lib/utils'
+import { cn, formatFormError, sanitizeRedirectPath } from '@/lib/utils'
 
 const loginSearchSchema = z.object({
   redirect: z.string().optional().catch(undefined),
 })
 
 const tokenLoginSchema = z.object({
-  token: z.string().min(1, 'OpenBao token is required'),
+  token: z.string().min(1, 'Token is required'),
+  namespace: z.string(),
+})
+
+const userpassLoginSchema = z.object({
+  mount: z.string().min(1, 'Auth mount is required'),
+  username: z.string().trim().min(1, 'Username is required'),
+  password: z.string().min(1, 'Password is required'),
   namespace: z.string(),
 })
 
 const oidcLoginSchema = z.object({
-  mount: z.string().min(1, 'OIDC mount path is required'),
+  mount: z.string().min(1, 'OIDC mount is required'),
   role: z.string(),
   namespace: z.string(),
 })
@@ -61,9 +57,10 @@ function LoginPage() {
   const router = useRouter()
   const { redirect: redirectTo } = Route.useSearch()
   const [showToken, setShowToken] = useState(false)
+  const [showPassword, setShowPassword] = useState(false)
   const [authError, setAuthError] = useState<string | null>(null)
 
-  const anonClient = new OpenBaoClient()
+  const anonClient = useMemo(() => new OpenBaoClient(), [])
   const healthQuery = useQuery(baoQueries.health(anonClient))
 
   const tokenForm = useForm({
@@ -90,13 +87,41 @@ function LoginPage() {
         const safeDest = sanitizeRedirectPath(redirectTo, '/')
         void router.navigate({ href: safeDest, replace: true })
       } catch (err) {
-        const message =
-          err instanceof OpenBaoError
-            ? err.errors[0] || `Authentication failed (${err.status})`
-            : err instanceof Error
-              ? err.message
-              : 'Unable to verify token against OpenBao'
-        setAuthError(message)
+        setAuthError(errorMessage(err, 'Unable to verify token against OpenBao'))
+      }
+    },
+  })
+
+  const userpassForm = useForm({
+    defaultValues: {
+      mount: 'userpass',
+      username: '',
+      password: '',
+      namespace: '',
+    },
+    validators: {
+      onSubmit: userpassLoginSchema,
+    },
+    onSubmit: async ({ value }) => {
+      setAuthError(null)
+      const namespace = value.namespace.trim() || undefined
+      const username = value.username.trim()
+      const client = new OpenBaoClient({ namespace })
+      try {
+        const auth = await client.loginUserpass({
+          mount: value.mount.trim() || 'userpass',
+          username,
+          password: value.password,
+        })
+        setAuthSession({
+          token: auth.client_token,
+          namespace,
+        })
+        toast.success(`Signed in as ${username}`)
+        const safeDest = sanitizeRedirectPath(redirectTo, '/')
+        void router.navigate({ href: safeDest, replace: true })
+      } catch (err) {
+        setAuthError(errorMessage(err, 'Unable to authenticate with OpenBao'))
       }
     },
   })
@@ -132,282 +157,399 @@ function LoginPage() {
         })
         window.location.assign(authUrl)
       } catch (err) {
-        const message =
-          err instanceof OpenBaoError
-            ? err.errors[0] || `OIDC mount "${value.mount}" error (${err.status})`
-            : err instanceof Error
-              ? err.message
-              : 'Failed to initialize OIDC login'
-        setAuthError(message)
+        setAuthError(errorMessage(err, 'Failed to initialize OIDC sign-in'))
       }
     },
   })
 
   const health = healthQuery.data
-  const clusterReady = Boolean(health && health.initialized && !health.sealed)
+  const serverLabel = healthQuery.isPending
+    ? 'Checking server…'
+    : healthQuery.isError
+      ? 'Server unreachable'
+      : !health?.initialized
+        ? 'Not initialized'
+        : health.sealed
+          ? 'Sealed'
+          : 'Unsealed'
+  const serverDot = health && health.initialized && !health.sealed ? 'bg-success' : 'bg-warning'
+  const origin = typeof window !== 'undefined' ? window.location.origin : ''
 
   return (
-    <div className="bg-vault-grid relative flex min-h-screen flex-col items-center justify-center p-4 sm:p-6">
-      <div className="w-full max-w-md space-y-6">
-        {/* Header / Brand */}
-        <div className="flex flex-col items-center text-center">
-          <div className="mb-3 flex size-12 items-center justify-center rounded-2xl border border-accent/40 bg-accent-soft text-accent shadow-lg shadow-accent/10">
-            <Shield className="size-6" />
-          </div>
-          <h1 className="text-xl font-semibold tracking-tight text-fg">OpenBao Studio</h1>
-          <p className="mt-1 text-xs text-fg-muted">
-            Zero-fork secrets matrix & cryptographic control plane
-          </p>
+    <div className="flex min-h-svh items-center justify-center bg-canvas px-4 pt-10 pb-12 text-fg">
+      <div className="flex w-full max-w-90 flex-col">
+        <div className="flex items-center gap-2.5">
+          <BrandMark className="size-6" />
+          <span className="text-base font-semibold tracking-tight text-fg">OpenBao</span>
+        </div>
 
-          {/* Live Cluster Health Pill */}
-          <div className="mt-3 flex items-center gap-2">
-            {healthQuery.isLoading ? (
-              <Badge variant="secondary">Checking OpenBao cluster…</Badge>
-            ) : healthQuery.isError ? (
-              <Badge variant="danger">OpenBao unreachable at /v1</Badge>
-            ) : (
-              <Badge variant={clusterReady ? 'success' : 'warning'}>
-                <span
-                  className={`size-1.5 rounded-full ${clusterReady ? 'bg-success' : 'bg-warning'}`}
-                />
-                {clusterReady
-                  ? 'Initialized & Unsealed'
-                  : health?.sealed
-                    ? 'Sealed'
-                    : 'Uninitialized'}
-                {health?.version ? ` · v${health.version}` : ''}
-              </Badge>
+        <h1 className="mt-10 text-xl font-medium text-fg">Sign in</h1>
+
+        <div className="mt-2 flex items-center gap-2 text-xs text-fg-muted">
+          <span
+            aria-hidden
+            className={cn(
+              'size-1.5 shrink-0 rounded-full',
+              healthQuery.isPending ? 'bg-fg-subtle' : serverDot,
             )}
-          </div>
+          />
+          <span className="truncate font-mono">{origin}</span>
+          <span className="shrink-0 text-fg-subtle">·</span>
+          <span className="shrink-0">{serverLabel}</span>
         </div>
 
-        {/* Auth Card */}
-        <Card className="border-hairline-strong bg-surface/95 shadow-2xl backdrop-blur-sm">
-          <CardHeader>
-            <CardTitle className="flex items-center gap-2">
-              <Lock className="size-4 text-accent" />
-              Authenticate Session
-            </CardTitle>
-            <CardDescription>
-              Tokens stay in memory + sessionStorage and are cleared on sign out.
-            </CardDescription>
-          </CardHeader>
-          <CardContent className="space-y-4">
-            {authError ? (
-              <div className="rounded-xl border border-danger/35 bg-danger/10 px-3.5 py-2.5 text-xs text-danger">
-                {authError}
-              </div>
-            ) : null}
+        <Tabs
+          defaultValue="token"
+          onValueChange={() => setAuthError(null)}
+          className="mt-6 flex flex-col"
+        >
+          <TabsList className="grid w-full grid-cols-3">
+            <TabsTrigger value="oidc">SSO</TabsTrigger>
+            <TabsTrigger value="token">Token</TabsTrigger>
+            <TabsTrigger value="userpass">Username</TabsTrigger>
+          </TabsList>
 
-            <Tabs defaultValue="token">
-              <TabsList className="grid w-full grid-cols-2">
-                <TabsTrigger value="token">
-                  <KeyRound className="size-3.5" />
-                  Token
-                </TabsTrigger>
-                <TabsTrigger value="oidc">
-                  <Fingerprint className="size-3.5" />
-                  OIDC / SSO
-                </TabsTrigger>
-              </TabsList>
-
-              <TabsContent value="token">
-                <form
-                  onSubmit={(e) => {
-                    e.preventDefault()
-                    e.stopPropagation()
-                    void tokenForm.handleSubmit()
-                  }}
-                  className="space-y-4 pt-1"
-                >
-                  <tokenForm.Field
-                    name="token"
-                    validators={{ onChange: tokenLoginSchema.shape.token }}
-                  >
-                    {(field) => {
-                      const err = field.state.meta.errors[0]
-                      return (
-                        <div className="space-y-1.5">
-                          <Label htmlFor="bao-token">OpenBao Token</Label>
-                          <div className="relative">
-                            <Input
-                              id="bao-token"
-                              type={showToken ? 'text' : 'password'}
-                              value={field.state.value}
-                              onBlur={field.handleBlur}
-                              onChange={(e) => field.handleChange(e.target.value)}
-                              placeholder="hvs.CAESIQ... or dev-root-token"
-                              className="pr-9 font-mono text-xs"
-                              autoFocus
-                            />
-                            <button
-                              type="button"
-                              onClick={() => setShowToken((v) => !v)}
-                              className="absolute top-1/2 right-2.5 -translate-y-1/2 cursor-pointer text-fg-muted hover:text-fg"
-                              aria-label={showToken ? 'Hide token' : 'Show token'}
-                            >
-                              {showToken ? (
-                                <EyeOff className="size-3.5" />
-                              ) : (
-                                <Eye className="size-3.5" />
-                              )}
-                            </button>
-                          </div>
-                          {field.state.meta.isTouched && err ? (
-                            <p className="text-[11px] text-danger">{formatFormError(err)}</p>
-                          ) : null}
-                        </div>
-                      )
-                    }}
-                  </tokenForm.Field>
-
-                  <tokenForm.Field name="namespace">
-                    {(field) => (
-                      <div className="space-y-1.5">
-                        <Label htmlFor="token-ns">
-                          Namespace <span className="text-fg-subtle">(optional)</span>
-                        </Label>
+          <TabsContent value="token" className="mt-4">
+            <form
+              onSubmit={(e) => {
+                e.preventDefault()
+                e.stopPropagation()
+                void tokenForm.handleSubmit()
+              }}
+              className="flex flex-col gap-4"
+            >
+              <tokenForm.Field name="token" validators={{ onChange: tokenLoginSchema.shape.token }}>
+                {(field) => {
+                  const err = field.state.meta.errors[0]
+                  return (
+                    <div className="flex flex-col gap-1.5">
+                      <Label htmlFor="bao-token">Token</Label>
+                      <div className="relative">
                         <Input
-                          id="token-ns"
+                          id="bao-token"
+                          type={showToken ? 'text' : 'password'}
                           value={field.state.value}
                           onBlur={field.handleBlur}
                           onChange={(e) => field.handleChange(e.target.value)}
-                          placeholder="admin/engineering"
-                          className="font-mono text-xs"
+                          placeholder="hvs.…"
+                          className="pr-9 font-mono"
+                          autoFocus
+                          autoComplete="off"
+                          aria-invalid={
+                            field.state.meta.isTouched && Boolean(err) ? true : undefined
+                          }
                         />
+                        <button
+                          type="button"
+                          onClick={() => setShowToken((v) => !v)}
+                          className="absolute top-1/2 right-1 flex size-7 -translate-y-1/2 cursor-pointer items-center justify-center rounded-md text-fg-muted outline-none hover:text-fg focus-visible:ring-2 focus-visible:ring-accent/40"
+                          aria-label={showToken ? 'Hide token' : 'Show token'}
+                        >
+                          {showToken ? <EyeOff className="size-4" /> : <Eye className="size-4" />}
+                        </button>
                       </div>
-                    )}
-                  </tokenForm.Field>
-
-                  <tokenForm.Subscribe selector={(s) => [s.isSubmitting]}>
-                    {([isSubmitting]) => (
-                      <Button type="submit" className="w-full" disabled={isSubmitting}>
-                        {isSubmitting ? 'Verifying Token…' : 'Sign In with Token'}
-                        <ArrowRight className="size-4" />
-                      </Button>
-                    )}
-                  </tokenForm.Subscribe>
-
-                  {import.meta.env.DEV ? (
-                    <div className="flex items-center justify-between rounded-lg border border-hairline bg-canvas/60 px-3 py-2 text-[11px] text-fg-muted">
-                      <span className="flex items-center gap-1.5">
-                        <Sparkles className="size-3.5 text-accent" />
-                        Local dev token: <code className="font-mono text-fg">dev-root-token</code>
-                      </span>
-                      <button
-                        type="button"
-                        className="cursor-pointer font-medium text-accent hover:underline"
-                        onClick={() => tokenForm.setFieldValue('token', 'dev-root-token')}
-                      >
-                        Fill
-                      </button>
+                      {field.state.meta.isTouched && err ? (
+                        <p className="text-xs text-danger">{formatFormError(err)}</p>
+                      ) : null}
                     </div>
-                  ) : null}
-                </form>
-              </TabsContent>
+                  )
+                }}
+              </tokenForm.Field>
 
-              <TabsContent value="oidc">
-                <form
-                  onSubmit={(e) => {
-                    e.preventDefault()
-                    e.stopPropagation()
-                    void oidcForm.handleSubmit()
-                  }}
-                  className="space-y-4 pt-1"
-                >
-                  <oidcForm.Field
-                    name="mount"
-                    validators={{ onChange: oidcLoginSchema.shape.mount }}
-                  >
-                    {(field) => {
-                      const err = field.state.meta.errors[0]
-                      return (
-                        <div className="space-y-1.5">
-                          <Label htmlFor="oidc-mount">OIDC Auth Mount</Label>
-                          <Input
-                            id="oidc-mount"
-                            value={field.state.value}
-                            onBlur={field.handleBlur}
-                            onChange={(e) => field.handleChange(e.target.value)}
-                            placeholder="oidc"
-                            className="font-mono text-xs"
-                          />
-                          {field.state.meta.isTouched && err ? (
-                            <p className="text-[11px] text-danger">{formatFormError(err)}</p>
-                          ) : null}
-                        </div>
-                      )
-                    }}
-                  </oidcForm.Field>
-
-                  <oidcForm.Field name="role">
-                    {(field) => (
-                      <div className="space-y-1.5">
-                        <Label htmlFor="oidc-role">
-                          Role <span className="text-fg-subtle">(default if blank)</span>
-                        </Label>
-                        <Input
-                          id="oidc-role"
-                          value={field.state.value}
-                          onBlur={field.handleBlur}
-                          onChange={(e) => field.handleChange(e.target.value)}
-                          placeholder="developer"
-                          className="font-mono text-xs"
-                        />
-                      </div>
-                    )}
-                  </oidcForm.Field>
-
-                  <oidcForm.Field name="namespace">
-                    {(field) => (
-                      <div className="space-y-1.5">
-                        <Label htmlFor="oidc-ns">
-                          Namespace <span className="text-fg-subtle">(optional)</span>
-                        </Label>
-                        <Input
-                          id="oidc-ns"
-                          value={field.state.value}
-                          onBlur={field.handleBlur}
-                          onChange={(e) => field.handleChange(e.target.value)}
-                          placeholder="admin"
-                          className="font-mono text-xs"
-                        />
-                      </div>
-                    )}
-                  </oidcForm.Field>
-
-                  <div className="rounded-lg border border-hairline bg-canvas/60 px-3 py-2 text-[11px] text-fg-muted">
-                    <div className="flex items-center gap-1.5 font-medium text-fg">
-                      <CheckCircle2 className="size-3.5 text-accent" />
-                      Configured Callback URI
-                    </div>
-                    <code className="mt-1 block truncate font-mono text-[10px] text-fg-subtle">
-                      {typeof window !== 'undefined'
-                        ? `${window.location.origin}/auth/callback`
-                        : '/auth/callback'}
-                    </code>
+              <tokenForm.Field name="namespace">
+                {(field) => (
+                  <div className="flex flex-col gap-1.5">
+                    <Label htmlFor="token-ns">
+                      Namespace <span className="text-fg-subtle">(optional)</span>
+                    </Label>
+                    <Input
+                      id="token-ns"
+                      value={field.state.value}
+                      onBlur={field.handleBlur}
+                      onChange={(e) => field.handleChange(e.target.value)}
+                      placeholder="admin/engineering"
+                      className="font-mono"
+                      autoComplete="off"
+                      spellCheck={false}
+                    />
                   </div>
+                )}
+              </tokenForm.Field>
 
-                  <oidcForm.Subscribe selector={(s) => [s.isSubmitting]}>
-                    {([isSubmitting]) => (
-                      <Button type="submit" className="w-full" disabled={isSubmitting}>
-                        {isSubmitting ? 'Redirecting to IdP…' : 'Continue with SSO'}
-                        <ArrowRight className="size-4" />
-                      </Button>
-                    )}
-                  </oidcForm.Subscribe>
-                </form>
-              </TabsContent>
-            </Tabs>
-          </CardContent>
-        </Card>
+              <tokenForm.Subscribe selector={(s) => [s.isSubmitting]}>
+                {([isSubmitting]) => (
+                  <Button type="submit" className="w-full" disabled={isSubmitting}>
+                    {isSubmitting ? 'Signing in…' : 'Sign in'}
+                  </Button>
+                )}
+              </tokenForm.Subscribe>
 
-        <div className="flex items-center justify-center gap-4 text-[11px] text-fg-subtle">
-          <a href="/legacy-ui/" className="hover:text-fg-muted">
-            Native OpenBao UI →
+              {import.meta.env.DEV ? (
+                <p className="flex items-center justify-between gap-3 text-xs text-fg-subtle">
+                  <span>
+                    Local dev? Use token{' '}
+                    <code className="font-mono text-fg-muted">dev-root-token</code>
+                  </span>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    className="-mr-2.5 shrink-0"
+                    onClick={() => tokenForm.setFieldValue('token', 'dev-root-token')}
+                  >
+                    Fill token
+                  </Button>
+                </p>
+              ) : null}
+            </form>
+          </TabsContent>
+
+          <TabsContent value="userpass" className="mt-4">
+            <form
+              onSubmit={(e) => {
+                e.preventDefault()
+                e.stopPropagation()
+                void userpassForm.handleSubmit()
+              }}
+              className="flex flex-col gap-4"
+            >
+              <userpassForm.Field
+                name="username"
+                validators={{ onChange: userpassLoginSchema.shape.username }}
+              >
+                {(field) => {
+                  const err = field.state.meta.errors[0]
+                  return (
+                    <div className="flex flex-col gap-1.5">
+                      <Label htmlFor="userpass-username">Username</Label>
+                      <Input
+                        id="userpass-username"
+                        value={field.state.value}
+                        onBlur={field.handleBlur}
+                        onChange={(e) => field.handleChange(e.target.value)}
+                        placeholder="admin"
+                        autoComplete="username"
+                        className="font-mono"
+                        aria-invalid={field.state.meta.isTouched && Boolean(err) ? true : undefined}
+                      />
+                      {field.state.meta.isTouched && err ? (
+                        <p className="text-xs text-danger">{formatFormError(err)}</p>
+                      ) : null}
+                    </div>
+                  )
+                }}
+              </userpassForm.Field>
+
+              <userpassForm.Field
+                name="password"
+                validators={{ onChange: userpassLoginSchema.shape.password }}
+              >
+                {(field) => {
+                  const err = field.state.meta.errors[0]
+                  return (
+                    <div className="flex flex-col gap-1.5">
+                      <Label htmlFor="userpass-password">Password</Label>
+                      <div className="relative">
+                        <Input
+                          id="userpass-password"
+                          type={showPassword ? 'text' : 'password'}
+                          value={field.state.value}
+                          onBlur={field.handleBlur}
+                          onChange={(e) => field.handleChange(e.target.value)}
+                          autoComplete="current-password"
+                          className="pr-9 font-mono"
+                          aria-invalid={
+                            field.state.meta.isTouched && Boolean(err) ? true : undefined
+                          }
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setShowPassword((v) => !v)}
+                          className="absolute top-1/2 right-1 flex size-7 -translate-y-1/2 cursor-pointer items-center justify-center rounded-md text-fg-muted outline-none hover:text-fg focus-visible:ring-2 focus-visible:ring-accent/40"
+                          aria-label={showPassword ? 'Hide password' : 'Show password'}
+                        >
+                          {showPassword ? (
+                            <EyeOff className="size-4" />
+                          ) : (
+                            <Eye className="size-4" />
+                          )}
+                        </button>
+                      </div>
+                      {field.state.meta.isTouched && err ? (
+                        <p className="text-xs text-danger">{formatFormError(err)}</p>
+                      ) : null}
+                    </div>
+                  )
+                }}
+              </userpassForm.Field>
+
+              <div className="grid grid-cols-2 gap-3">
+                <userpassForm.Field
+                  name="mount"
+                  validators={{ onChange: userpassLoginSchema.shape.mount }}
+                >
+                  {(field) => {
+                    const err = field.state.meta.errors[0]
+                    return (
+                      <div className="flex flex-col gap-1.5">
+                        <Label htmlFor="userpass-mount">Auth mount</Label>
+                        <Input
+                          id="userpass-mount"
+                          value={field.state.value}
+                          onBlur={field.handleBlur}
+                          onChange={(e) => field.handleChange(e.target.value)}
+                          placeholder="userpass"
+                          className="font-mono"
+                          aria-invalid={
+                            field.state.meta.isTouched && Boolean(err) ? true : undefined
+                          }
+                        />
+                        {field.state.meta.isTouched && err ? (
+                          <p className="text-xs text-danger">{formatFormError(err)}</p>
+                        ) : null}
+                      </div>
+                    )
+                  }}
+                </userpassForm.Field>
+
+                <userpassForm.Field name="namespace">
+                  {(field) => (
+                    <div className="flex flex-col gap-1.5">
+                      <Label htmlFor="userpass-ns">
+                        Namespace <span className="text-fg-subtle">(optional)</span>
+                      </Label>
+                      <Input
+                        id="userpass-ns"
+                        value={field.state.value}
+                        onBlur={field.handleBlur}
+                        onChange={(e) => field.handleChange(e.target.value)}
+                        placeholder="admin"
+                        className="font-mono"
+                      />
+                    </div>
+                  )}
+                </userpassForm.Field>
+              </div>
+
+              <userpassForm.Subscribe selector={(s) => [s.isSubmitting]}>
+                {([isSubmitting]) => (
+                  <Button type="submit" className="w-full" disabled={isSubmitting}>
+                    {isSubmitting ? 'Signing in…' : 'Sign in'}
+                  </Button>
+                )}
+              </userpassForm.Subscribe>
+            </form>
+          </TabsContent>
+
+          <TabsContent value="oidc" className="mt-4">
+            <form
+              onSubmit={(e) => {
+                e.preventDefault()
+                e.stopPropagation()
+                void oidcForm.handleSubmit()
+              }}
+              className="flex flex-col gap-4"
+            >
+              <oidcForm.Field name="mount" validators={{ onChange: oidcLoginSchema.shape.mount }}>
+                {(field) => {
+                  const err = field.state.meta.errors[0]
+                  return (
+                    <div className="flex flex-col gap-1.5">
+                      <Label htmlFor="oidc-mount">OIDC mount</Label>
+                      <Input
+                        id="oidc-mount"
+                        value={field.state.value}
+                        onBlur={field.handleBlur}
+                        onChange={(e) => field.handleChange(e.target.value)}
+                        placeholder="oidc"
+                        className="font-mono"
+                        aria-invalid={field.state.meta.isTouched && Boolean(err) ? true : undefined}
+                      />
+                      {field.state.meta.isTouched && err ? (
+                        <p className="text-xs text-danger">{formatFormError(err)}</p>
+                      ) : null}
+                    </div>
+                  )
+                }}
+              </oidcForm.Field>
+
+              <div className="grid grid-cols-2 gap-3">
+                <oidcForm.Field name="role">
+                  {(field) => (
+                    <div className="flex flex-col gap-1.5">
+                      <Label htmlFor="oidc-role">
+                        Role <span className="text-fg-subtle">(optional)</span>
+                      </Label>
+                      <Input
+                        id="oidc-role"
+                        value={field.state.value}
+                        onBlur={field.handleBlur}
+                        onChange={(e) => field.handleChange(e.target.value)}
+                        placeholder="developer"
+                        className="font-mono"
+                      />
+                    </div>
+                  )}
+                </oidcForm.Field>
+
+                <oidcForm.Field name="namespace">
+                  {(field) => (
+                    <div className="flex flex-col gap-1.5">
+                      <Label htmlFor="oidc-ns">
+                        Namespace <span className="text-fg-subtle">(optional)</span>
+                      </Label>
+                      <Input
+                        id="oidc-ns"
+                        value={field.state.value}
+                        onBlur={field.handleBlur}
+                        onChange={(e) => field.handleChange(e.target.value)}
+                        placeholder="admin"
+                        className="font-mono"
+                      />
+                    </div>
+                  )}
+                </oidcForm.Field>
+              </div>
+
+              <p className="truncate font-mono text-xs text-fg-subtle">
+                Redirect URI: {origin}/auth/callback
+              </p>
+
+              <oidcForm.Subscribe selector={(s) => [s.isSubmitting]}>
+                {([isSubmitting]) => (
+                  <Button type="submit" className="w-full" disabled={isSubmitting}>
+                    {isSubmitting ? 'Redirecting…' : 'Continue with SSO'}
+                  </Button>
+                )}
+              </oidcForm.Subscribe>
+            </form>
+          </TabsContent>
+        </Tabs>
+
+        {authError ? (
+          <p role="alert" className="mt-4 text-sm text-danger">
+            {authError}
+          </p>
+        ) : null}
+
+        <footer className="mt-10 flex items-center gap-2 text-xs text-fg-subtle">
+          <span>{health?.version ? `OpenBao v${health.version}` : 'OpenBao'}</span>
+          <span aria-hidden>·</span>
+          <a
+            href="/legacy-ui/"
+            className="inline-flex items-center gap-1 outline-none hover:text-fg-muted focus-visible:ring-2 focus-visible:ring-accent/40"
+          >
+            Open legacy UI
+            <ExternalLink className="size-3.5" />
           </a>
-        </div>
+        </footer>
       </div>
     </div>
   )
+}
+
+function errorMessage(err: unknown, fallback: string): string {
+  if (err instanceof OpenBaoError) return err.errors[0] || `Sign-in failed (${err.status})`
+  if (err instanceof Error && err.message) return err.message
+  return fallback
 }

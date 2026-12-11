@@ -1,27 +1,24 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Fragment, useEffect, useMemo, useState } from 'react'
 import { useForm } from '@tanstack/react-form'
-import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { useNavigate } from '@tanstack/react-router'
+import { keepPreviousData, useQueries, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
-  AlertTriangle,
   Check,
-  Clock,
+  ChevronDown,
+  ChevronRight,
   Copy,
-  FileCode2,
   KeyRound,
   Layers,
   Lock,
   Pencil,
-  Play,
   Plus,
   RefreshCw,
+  ScrollText,
   Search,
-  Shield,
-  ShieldAlert,
+  SearchX,
   ShieldCheck,
-  Sparkles,
   Trash2,
-  UserCheck,
+  User,
+  Users,
 } from 'lucide-react'
 import { toast } from 'sonner'
 import { z } from 'zod'
@@ -35,28 +32,35 @@ import {
 } from '@/components/ui/alert-dialog'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { CodeBlock } from '@/components/ui/code-block'
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Skeleton } from '@/components/ui/skeleton'
-import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import { Tabs } from '@/components/ui/tabs'
 import { Textarea } from '@/components/ui/textarea'
+import {
+  Page,
+  PageHeader,
+  PageTabsList,
+  PageTabsPanel,
+  PageTabsTrigger,
+  PropertyList,
+  RowActions,
+  Section,
+  Table,
+  TableShell,
+  Td,
+  Th,
+  THead,
+  Tr,
+  EmptyState,
+} from '@/components/layout/page'
 import { clearAuthSession, useOpenBaoClient, useTokenLease } from '@/features/auth/auth-store'
 import { OpenBaoError } from '@/lib/openbao/client'
 import { baoQueries, baoQueryKeys } from '@/lib/openbao/queries'
-import type { UiMountEntry } from '@/lib/openbao/schemas'
-import { cn, copyToClipboard, formatDuration, formatRelativeTime } from '@/lib/utils'
+import { cn, copyToClipboard, formatDuration, formatFormError } from '@/lib/utils'
 
-export type AccessTab = 'session' | 'capabilities' | 'policies' | 'mounts'
+export type AccessTab = 'token' | 'policies' | 'capabilities' | 'identities' | 'auth' | 'mounts'
 
 export interface AccessViewProps {
   activeTab: AccessTab
@@ -66,38 +70,34 @@ export interface AccessViewProps {
   onInspectPolicy?: (policy: string) => void
 }
 
-const DEFAULT_CAPABILITY_PATHS = [
-  'secret/data/payments-api/development',
-  'secret/data/payments-api/production',
-  'transit/encrypt/app-pii',
-  'sys/policies/acl/*',
-].join('\n')
+const TABS: Array<{ value: AccessTab; label: string }> = [
+  { value: 'token', label: 'Token' },
+  { value: 'policies', label: 'Policies' },
+  { value: 'capabilities', label: 'Capabilities' },
+  { value: 'identities', label: 'Identities' },
+  { value: 'auth', label: 'Auth methods' },
+  { value: 'mounts', label: 'Mounts' },
+]
 
 const PROTECTED_POLICIES = new Set(['root', 'default'])
 
-const HCL_TEMPLATE = `# Example KV v2 & Transit policy
-path "secret/metadata/*" {
+/** A filter input is chrome until a list is long enough to need one. */
+const FILTER_MIN_ROWS = 8
+
+const HCL_TEMPLATE = `path "secret/metadata/*" {
   capabilities = ["list", "read"]
 }
 
 path "secret/data/payments-api/development" {
   capabilities = ["create", "read", "update", "patch", "delete"]
 }
-
-path "transit/encrypt/app-pii" {
-  capabilities = ["update"]
-}
 `
 
-const capabilitiesFormSchema = z.object({
-  pathsText: z.string().refine(
-    (val) =>
-      val
-        .split('\n')
-        .map((line) => line.trim())
-        .filter((line) => line.length > 0).length > 0,
-    'Enter at least one OpenBao path (one per line)',
-  ),
+const capabilityPathSchema = z.object({
+  path: z
+    .string()
+    .trim()
+    .refine((val) => val.replace(/^\/+/, '').length > 0, 'Enter an OpenBao path'),
 })
 
 const policyFormSchema = z.object({
@@ -109,58 +109,55 @@ const policyFormSchema = z.object({
   policy: z.string().trim().min(1, 'HCL policy body is required'),
 })
 
-function formatFieldError(err: unknown): string {
-  if (typeof err === 'string') return err
-  if (err && typeof err === 'object' && 'message' in err && typeof err.message === 'string') {
-    return err.message
-  }
-  return String(err)
-}
-
 function isAccessTab(value: unknown): value is AccessTab {
-  return (
-    value === 'session' || value === 'capabilities' || value === 'policies' || value === 'mounts'
-  )
+  return TABS.some((tab) => tab.value === value)
 }
 
-function capabilityBadgeClass(cap: string): string {
-  switch (cap.toLowerCase()) {
-    case 'root':
-      return 'border-danger/45 bg-danger/20 text-danger font-semibold'
-    case 'sudo':
-      return 'border-warning/40 bg-warning/15 text-warning font-semibold'
-    case 'deny':
-      return 'border-danger/45 bg-danger/15 text-danger'
-    case 'create':
-      return 'border-success/35 bg-success/15 text-success'
-    case 'read':
-      return 'border-accent/35 bg-accent-soft text-accent'
-    case 'update':
-      return 'border-info/35 bg-info/15 text-info'
-    case 'patch':
-      return 'border-info/30 bg-info/10 text-info'
-    case 'delete':
-      return 'border-danger/35 bg-danger/10 text-danger'
-    case 'list':
-      return 'border-hairline-strong bg-surface-elevated text-fg'
-    default:
-      return 'border-hairline bg-surface-elevated text-fg-muted'
-  }
+function errorMessage(err: unknown, fallback: string): string {
+  if (err instanceof OpenBaoError) return err.errors[0] ?? fallback
+  if (err instanceof Error) return err.message
+  return fallback
 }
 
-function parseMountVersion(entry: UiMountEntry): string {
-  const kvVersion = entry.options?.version
-  if (entry.type === 'kv' && (kvVersion === '2' || kvVersion === 2)) {
-    return 'KV v2'
-  }
-  if (entry.type === 'kv' && (kvVersion === '1' || kvVersion === 1)) {
-    return 'KV v1'
-  }
-  const running = entry.running_plugin_version?.trim()
-  if (running) return running
-  const plugin = entry.plugin_version?.trim()
-  if (plugin) return plugin
-  return 'builtin'
+function isDenied(err: unknown): boolean {
+  return err instanceof OpenBaoError && err.isPermissionDenied
+}
+
+function countPolicyRules(hcl: string): number {
+  return hcl.split('\n').filter((line) => /^\s*path\s+"/.test(line)).length
+}
+
+/** Unambiguous ISO date, e.g. `2026-12-11` (never `12/11/2026`). */
+function isoDateLabel(date: Date): string {
+  return date.toISOString().slice(0, 10)
+}
+
+/** Compact relative label that never falls back to a locale date. */
+function relativeAgoLabel(date: Date): string {
+  const elapsedSec = Math.round((Date.now() - date.getTime()) / 1000)
+  const future = elapsedSec < 0
+  const absSec = Math.abs(elapsedSec)
+  if (absSec < 5) return 'just now'
+  const wrap = (label: string) => (future ? `in ${label}` : `${label} ago`)
+  if (absSec < 60) return wrap(`${absSec}s`)
+  const absMin = Math.floor(absSec / 60)
+  if (absMin < 60) return wrap(`${absMin}m`)
+  const absHours = Math.floor(absMin / 60)
+  if (absHours < 24) return wrap(`${absHours}h`)
+  const absDays = Math.floor(absHours / 24)
+  if (absDays < 30) return wrap(`${absDays}d`)
+  if (absDays < 365) return wrap(`${Math.floor(absDays / 30)}mo`)
+  return wrap(`${Math.floor(absDays / 365)}y`)
+}
+
+function mountVersionLabel(entry: {
+  type: string
+  optionsVersion: string
+  runningPluginVersion: string
+  pluginVersion: string
+}): string {
+  if (entry.type === 'kv' && entry.optionsVersion) return `KV v${entry.optionsVersion}`
+  return entry.runningPluginVersion || entry.pluginVersion || '—'
 }
 
 export function AccessView({
@@ -170,398 +167,358 @@ export function AccessView({
   onSelectPolicy,
   onInspectPolicy,
 }: AccessViewProps) {
+  const [policyCreateAction, setPolicyCreateAction] = useState<{
+    disabled: boolean
+    onCreate: () => void
+  } | null>(null)
+
   return (
-    <div className="flex-1 overflow-y-auto">
-      <div className="mx-auto max-w-7xl space-y-6 p-6 lg:p-8">
-        {/* Page Header */}
-        <div className="flex flex-wrap items-end justify-between gap-4 border-b border-hairline pb-5">
-          <div>
-            <div className="mb-1.5 flex items-center gap-2">
-              <Badge variant="default">Governance</Badge>
-              <Badge variant="outline" className="font-mono text-[10px]">
-                sys/* · auth/token/*
-              </Badge>
-            </div>
-            <h1 className="text-2xl font-semibold tracking-tight text-fg">
-              Access, Capabilities &amp; Policies
-            </h1>
-            <p className="mt-1 text-xs text-fg-muted">
-              Inspect your active token lease, evaluate effective path capabilities, manage ACL
-              policies, and review mounted secret &amp; auth engines.
-            </p>
-          </div>
-        </div>
+    <Page>
+      <PageHeader
+        title="Access control"
+        actions={
+          activeTab === 'policies' && policyCreateAction ? (
+            <Button disabled={policyCreateAction.disabled} onClick={policyCreateAction.onCreate}>
+              <Plus className="size-3.5" />
+              New policy
+            </Button>
+          ) : undefined
+        }
+      />
+      <Tabs
+        value={activeTab}
+        onValueChange={(next) => {
+          if (isAccessTab(next)) onTabChange(next)
+        }}
+      >
+        <PageTabsList className="overflow-x-auto">
+          {TABS.map((tab) => (
+            <PageTabsTrigger key={tab.value} value={tab.value} className="shrink-0">
+              {tab.label}
+            </PageTabsTrigger>
+          ))}
+        </PageTabsList>
 
-        <Tabs
-          value={activeTab}
-          onValueChange={(next) => {
-            if (isAccessTab(next)) {
-              onTabChange(next)
-            }
-          }}
-        >
-          <TabsList className="flex w-full flex-wrap sm:w-fit">
-            <TabsTrigger value="session">
-              <UserCheck className="size-3.5" />
-              Session
-            </TabsTrigger>
-            <TabsTrigger value="capabilities">
-              <ShieldCheck className="size-3.5" />
-              Capabilities Tester
-            </TabsTrigger>
-            <TabsTrigger value="policies">
-              <FileCode2 className="size-3.5" />
-              ACL Policies
-            </TabsTrigger>
-            <TabsTrigger value="mounts">
-              <Layers className="size-3.5" />
-              Mounts
-            </TabsTrigger>
-          </TabsList>
+        <PageTabsPanel value="token" keepMounted>
+          <TokenTab
+            onInspectPolicy={(policy) => {
+              if (onInspectPolicy) onInspectPolicy(policy)
+              else {
+                onSelectPolicy(policy)
+                onTabChange('policies')
+              }
+            }}
+          />
+        </PageTabsPanel>
 
-          <TabsContent value="session">
-            <SessionTab
-              onInspectPolicy={(policy) => {
-                if (onInspectPolicy) {
-                  onInspectPolicy(policy)
-                } else {
-                  onSelectPolicy(policy)
-                  onTabChange('policies')
-                }
-              }}
-            />
-          </TabsContent>
+        <PageTabsPanel value="policies" keepMounted>
+          <PoliciesTab
+            selectedPolicy={selectedPolicy}
+            onSelectPolicy={onSelectPolicy}
+            onRegisterCreateAction={setPolicyCreateAction}
+            onTestCapabilities={() => onTabChange('capabilities')}
+          />
+        </PageTabsPanel>
 
-          <TabsContent value="capabilities">
-            <CapabilitiesTab />
-          </TabsContent>
+        <PageTabsPanel value="capabilities" keepMounted>
+          <CapabilitiesTab />
+        </PageTabsPanel>
 
-          <TabsContent value="policies">
-            <PoliciesTab
-              selectedPolicy={selectedPolicy}
-              onSelectPolicy={onSelectPolicy}
-              onTestCapabilities={() => onTabChange('capabilities')}
-            />
-          </TabsContent>
+        <PageTabsPanel value="identities" keepMounted>
+          <IdentitiesTab />
+        </PageTabsPanel>
 
-          <TabsContent value="mounts">
-            <MountsTab />
-          </TabsContent>
-        </Tabs>
-      </div>
+        <PageTabsPanel value="auth" keepMounted>
+          <AuthMethodsTab />
+        </PageTabsPanel>
+
+        <PageTabsPanel value="mounts" keepMounted>
+          <MountsTab />
+        </PageTabsPanel>
+      </Tabs>
+    </Page>
+  )
+}
+
+/* ------------------------------------------------------------------ shared */
+
+function FilterInput({
+  value,
+  onChange,
+  placeholder,
+  label,
+}: {
+  value: string
+  onChange: (value: string) => void
+  placeholder: string
+  label: string
+}) {
+  return (
+    <div className="relative w-full sm:w-64">
+      <Search className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-fg-subtle" />
+      <Input
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        placeholder={placeholder}
+        aria-label={label}
+        className="h-8 pl-8"
+      />
     </div>
   )
 }
 
-// ---------------------------------------------------------------------------
-// Tab 1: Session & Token Self Inspection
-// ---------------------------------------------------------------------------
+function TableSkeleton({ rows = 5 }: { rows?: number }) {
+  return (
+    <TableShell>
+      <div className="flex h-9 items-center gap-6 border-b border-hairline bg-surface-elevated px-3">
+        <Skeleton className="h-3 w-24" />
+        <Skeleton className="h-3 w-16" />
+        <Skeleton className="h-3 w-20" />
+      </div>
+      {Array.from({ length: rows }).map((_, i) => (
+        <div key={i} className="flex h-10 items-center gap-6 border-t border-hairline px-3">
+          <Skeleton className="h-3.5 w-40" />
+          <Skeleton className="h-3.5 w-14" />
+          <Skeleton className="h-3.5 w-24" />
+        </div>
+      ))}
+    </TableShell>
+  )
+}
 
-function SessionTab({ onInspectPolicy }: { onInspectPolicy: (policy: string) => void }) {
+function DeniedState({
+  title,
+  description,
+  action,
+}: {
+  title: string
+  description: React.ReactNode
+  action?: React.ReactNode
+}) {
+  return <EmptyState icon={<Lock />} title={title} description={description} action={action} />
+}
+
+function ErrorState({ message, onRetry }: { message: string; onRetry: () => void }) {
+  return (
+    <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-hairline bg-row px-4 py-3">
+      <p className="text-sm text-danger">{message}</p>
+      <Button variant="ghost" size="sm" onClick={onRetry}>
+        <RefreshCw className="size-3.5" />
+        Retry
+      </Button>
+    </div>
+  )
+}
+
+function ScrollableTable({ children }: { children: React.ReactNode }) {
+  return (
+    <div className="overflow-x-auto">
+      <TableShell className="min-w-144">{children}</TableShell>
+    </div>
+  )
+}
+
+async function copyText(text: string, done?: () => void) {
+  const ok = await copyToClipboard(text)
+  if (!ok) {
+    toast.error('Clipboard access denied by browser')
+    return
+  }
+  done?.()
+}
+
+/* ------------------------------------------------------------------- Token */
+
+function TokenTab({ onInspectPolicy }: { onInspectPolicy: (policy: string) => void }) {
   const client = useOpenBaoClient()
   const queryClient = useQueryClient()
-  const navigate = useNavigate()
   const { tokenInfo, isLoading, remainingSeconds, isRenewing, renewNow } = useTokenLease({
     tick: true,
   })
-
-  const [copiedAccessor, setCopiedAccessor] = useState(false)
-  const [revokeDialogOpen, setRevokeDialogOpen] = useState(false)
+  const [copied, setCopied] = useState(false)
+  const [revokeOpen, setRevokeOpen] = useState(false)
   const [revoking, setRevoking] = useState(false)
 
-  async function handleCopyAccessor() {
-    if (!tokenInfo?.accessor) return
-    const ok = await copyToClipboard(tokenInfo.accessor)
-    if (!ok) {
-      toast.error('Clipboard access denied by browser')
-      return
-    }
-    setCopiedAccessor(true)
-    toast.success('Copied token accessor')
-    window.setTimeout(() => setCopiedAccessor(false), 1600)
-  }
-
-  async function handleRevokeSelf() {
+  async function handleRevoke() {
     setRevoking(true)
     try {
       await client.revokeSelf()
-      toast.success('Token revoked and session cleared')
+      setRevokeOpen(false)
       clearAuthSession(queryClient)
-      setRevokeDialogOpen(false)
-      void navigate({ to: '/login', search: {} })
+      window.location.assign('/login')
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : 'Failed to revoke token')
+      toast.error(errorMessage(err, 'Failed to revoke token'))
     } finally {
       setRevoking(false)
     }
   }
 
-  if (isLoading) {
+  if (!tokenInfo && isLoading) {
     return (
-      <div className="grid gap-4 lg:grid-cols-3">
-        <Skeleton className="h-56 rounded-xl lg:col-span-2" />
-        <Skeleton className="h-56 rounded-xl" />
-        <Skeleton className="h-44 rounded-xl lg:col-span-3" />
+      <div className="rounded-lg border border-hairline px-4 py-3.5">
+        <div className="grid gap-x-8 gap-y-3 sm:grid-cols-3">
+          {Array.from({ length: 9 }).map((_, i) => (
+            <div key={i} className="flex flex-col gap-1.5">
+              <Skeleton className="h-3 w-16" />
+              <Skeleton className="h-4 w-28" />
+            </div>
+          ))}
+        </div>
       </div>
     )
   }
 
   if (!tokenInfo) {
     return (
-      <Card>
-        <CardContent className="flex flex-col items-center justify-center py-12 text-center">
-          <ShieldAlert className="mb-2 size-6 text-warning" />
-          <p className="text-sm font-medium text-fg">Unable to inspect active token</p>
-          <p className="mt-1 text-xs text-fg-muted">
-            Verify that your token has <code className="font-mono">auth/token/lookup-self</code>{' '}
-            access.
-          </p>
-        </CardContent>
-      </Card>
+      <DeniedState
+        title="Token details unavailable"
+        description={
+          <>
+            This token cannot read <span className="font-mono">auth/token/lookup-self</span>. Sign
+            in with a token that can, or check capabilities for that path.
+          </>
+        }
+      />
     )
   }
 
-  const creationDate =
-    tokenInfo.creation_time > 0 ? new Date(tokenInfo.creation_time * 1000).toLocaleString() : '—'
-  const creationIso =
-    tokenInfo.creation_time > 0 ? new Date(tokenInfo.creation_time * 1000).toISOString() : null
-  const expireDisplay = tokenInfo.expire_time
-    ? new Date(tokenInfo.expire_time).toLocaleString()
-    : 'Non-expiring'
-  const ttlRatio =
-    remainingSeconds !== null && tokenInfo.creation_ttl > 0
-      ? Math.min(100, Math.max(0, Math.round((remainingSeconds / tokenInfo.creation_ttl) * 100)))
-      : null
+  const createdDate = tokenInfo.creation_time > 0 ? new Date(tokenInfo.creation_time * 1000) : null
+  const createdIso = createdDate ? createdDate.toISOString() : null
+  const createdLabel = createdDate
+    ? `${isoDateLabel(createdDate)} · ${relativeAgoLabel(createdDate)}`
+    : '—'
+  const ttlIsWords = remainingSeconds === null && !(tokenInfo.ttl > 0)
+  const ttlLabel =
+    remainingSeconds !== null
+      ? formatDuration(remainingSeconds)
+      : tokenInfo.ttl > 0
+        ? formatDuration(tokenInfo.ttl)
+        : 'No expiry'
+  const expiresDate = tokenInfo.expire_time ? new Date(tokenInfo.expire_time) : null
   const metaEntries = Object.entries(tokenInfo.meta ?? {})
+  const policiesLabel = tokenInfo.policies.length > 0 ? tokenInfo.policies.join(', ') : '—'
 
   return (
-    <div className="space-y-4">
-      <div className="grid gap-4 lg:grid-cols-3">
-        {/* Identity Details */}
-        <Card className="lg:col-span-2">
-          <CardHeader className="flex-row items-start justify-between gap-4 space-y-0">
-            <div>
-              <CardTitle className="flex items-center gap-2">
-                <KeyRound className="size-4 text-accent" />
-                Active Token Identity
-              </CardTitle>
-              <CardDescription>
-                Live metadata returned by{' '}
-                <code className="font-mono">/v1/auth/token/lookup-self</code>
-              </CardDescription>
-            </div>
-            <div className="flex items-center gap-1.5">
-              <Badge variant="outline" className="font-mono">
-                {tokenInfo.type || 'service'}
-              </Badge>
-              {tokenInfo.orphan ? <Badge variant="secondary">orphan</Badge> : null}
-            </div>
-          </CardHeader>
-          <CardContent className="grid gap-4 sm:grid-cols-2">
-            <DetailField label="Display Name" value={tokenInfo.display_name || 'token'} mono />
-            <DetailField label="Auth Path" value={tokenInfo.path || 'auth/token/create'} mono />
-            <div className="space-y-1">
-              <div className="text-[11px] font-medium tracking-wide text-fg-subtle uppercase">
-                Accessor
-              </div>
-              <div className="flex items-center gap-2">
-                <code className="truncate rounded-md border border-hairline bg-canvas/80 px-2 py-1 font-mono text-xs text-fg">
-                  {tokenInfo.accessor || '—'}
-                </code>
-                {tokenInfo.accessor ? (
-                  <Button
-                    size="icon-sm"
-                    variant="ghost"
-                    onClick={() => void handleCopyAccessor()}
-                    aria-label="Copy accessor"
-                  >
-                    {copiedAccessor ? (
-                      <Check className="size-3.5 text-success" />
-                    ) : (
-                      <Copy className="size-3.5" />
-                    )}
-                  </Button>
-                ) : null}
-              </div>
-            </div>
-            <DetailField label="Entity ID" value={tokenInfo.entity_id || '—'} mono />
-            <DetailField
-              label="Created"
-              value={creationIso ? `${creationDate} (${formatRelativeTime(creationIso)})` : '—'}
-            />
-            <DetailField
-              label="Remaining Uses"
-              value={tokenInfo.num_uses === 0 ? 'Unlimited' : String(tokenInfo.num_uses)}
-              mono
-            />
-          </CardContent>
-        </Card>
-
-        {/* Live Lease Countdown */}
-        <Card className="flex flex-col justify-between">
-          <CardHeader>
-            <CardTitle className="flex items-center justify-between gap-2">
-              <span className="flex items-center gap-2">
-                <Clock className="size-4 text-info" />
-                Live Lease TTL
+    <div className="flex flex-col gap-6">
+      <PropertyList
+        columns={3}
+        items={[
+          { label: 'Display name', value: tokenInfo.display_name || 'token' },
+          {
+            label: 'Accessor',
+            mono: true,
+            value: tokenInfo.accessor ? (
+              <span className="inline-flex max-w-full items-center gap-1">
+                <span className="truncate">{tokenInfo.accessor}</span>
+                <Button
+                  size="icon-sm"
+                  variant="ghost"
+                  className="size-6 shrink-0"
+                  aria-label="Copy accessor"
+                  onClick={() =>
+                    void copyText(tokenInfo.accessor, () => {
+                      setCopied(true)
+                      window.setTimeout(() => setCopied(false), 1600)
+                    })
+                  }
+                >
+                  {copied ? (
+                    <Check className="size-3.5 text-success" />
+                  ) : (
+                    <Copy className="size-3.5" />
+                  )}
+                </Button>
               </span>
-              <Badge variant={tokenInfo.renewable ? 'success' : 'secondary'}>
-                {tokenInfo.renewable ? 'Renewable' : 'Fixed'}
-              </Badge>
-            </CardTitle>
-            <CardDescription>Expires: {expireDisplay}</CardDescription>
-          </CardHeader>
-          <CardContent className="space-y-4">
-            <div>
-              <div
-                className={cn(
-                  'font-mono text-3xl font-semibold tracking-tight tabular-nums',
-                  remainingSeconds !== null && remainingSeconds <= 120 ? 'text-warning' : 'text-fg',
-                )}
-              >
-                {remainingSeconds !== null ? formatDuration(remainingSeconds) : '∞ Non-expiring'}
-              </div>
-              {tokenInfo.creation_ttl > 0 ? (
-                <p className="mt-1 font-mono text-[11px] text-fg-subtle">
-                  Creation TTL: {formatDuration(tokenInfo.creation_ttl)}
-                  {tokenInfo.explicit_max_ttl > 0
-                    ? ` · Max: ${formatDuration(tokenInfo.explicit_max_ttl)}`
-                    : ''}
-                </p>
-              ) : null}
-            </div>
-
-            {ttlRatio !== null ? (
-              <div className="space-y-1">
-                <div className="h-1.5 w-full overflow-hidden rounded-full bg-surface-elevated">
-                  <div
-                    className={cn(
-                      'h-full rounded-full transition-all duration-500',
-                      ttlRatio < 20 ? 'bg-warning' : 'bg-accent',
-                    )}
-                    style={{ width: `${ttlRatio}%` }}
-                  />
-                </div>
-                <div className="flex justify-between font-mono text-[10px] text-fg-subtle">
-                  <span>{ttlRatio}% remaining</span>
-                  <span>auto-renews &lt; 15%</span>
-                </div>
-              </div>
-            ) : null}
-
-            <div className="flex flex-wrap gap-2 pt-1">
-              <Button
-                size="sm"
-                className="flex-1"
-                disabled={!tokenInfo.renewable || isRenewing}
-                onClick={() => void renewNow()}
-              >
-                <RefreshCw className={cn('size-3.5', isRenewing && 'animate-spin')} />
-                {isRenewing ? 'Renewing…' : 'Renew Token'}
-              </Button>
-              <Button size="sm" variant="destructive" onClick={() => setRevokeDialogOpen(true)}>
-                <Trash2 className="size-3.5" />
-                Revoke Self
-              </Button>
-            </div>
-          </CardContent>
-        </Card>
-      </div>
-
-      {/* Policies & Token Metadata */}
-      <div className="grid gap-4 lg:grid-cols-2">
-        <Card>
-          <CardHeader>
-            <CardTitle className="flex items-center gap-2">
-              <Shield className="size-4 text-accent" />
-              Attached Policies ({tokenInfo.policies.length})
-            </CardTitle>
-            <CardDescription>
-              Click any policy to inspect its HCL rules in the ACL Policies tab.
-            </CardDescription>
-          </CardHeader>
-          <CardContent>
-            {tokenInfo.policies.length === 0 ? (
-              <p className="text-xs text-fg-subtle">No policies attached to this token.</p>
             ) : (
-              <div className="flex flex-wrap gap-2">
-                {tokenInfo.policies.map((policy) => (
-                  <button
-                    key={policy}
-                    type="button"
-                    onClick={() => onInspectPolicy(policy)}
-                    className="cursor-pointer transition-transform hover:scale-[1.02]"
-                  >
-                    <Badge
-                      variant={policy === 'root' ? 'danger' : 'default'}
-                      className="px-2.5 py-1 font-mono text-xs"
+              '—'
+            ),
+          },
+          {
+            label: 'Policies',
+            mono: true,
+            value:
+              tokenInfo.policies.length > 0 ? (
+                <span title={policiesLabel} className="flex flex-wrap gap-x-2">
+                  {tokenInfo.policies.map((policy) => (
+                    <button
+                      key={policy}
+                      type="button"
+                      onClick={() => onInspectPolicy(policy)}
+                      className="cursor-pointer text-fg hover:text-accent hover:underline"
                     >
                       {policy}
-                    </Badge>
-                  </button>
-                ))}
-              </div>
-            )}
-          </CardContent>
-        </Card>
+                    </button>
+                  ))}
+                </span>
+              ) : (
+                '—'
+              ),
+          },
+          {
+            label: 'Created',
+            value: <span title={createdIso ?? undefined}>{createdLabel}</span>,
+          },
+          { label: 'TTL remaining', value: ttlLabel, mono: !ttlIsWords },
+          { label: 'Renewable', value: tokenInfo.renewable ? 'Yes' : 'No' },
+          {
+            label: 'Uses',
+            mono: tokenInfo.num_uses !== 0,
+            value: tokenInfo.num_uses === 0 ? 'Unlimited' : String(tokenInfo.num_uses),
+          },
+          { label: 'Entity ID', mono: true, value: tokenInfo.entity_id || '—' },
+          { label: 'Auth path', mono: true, value: tokenInfo.path || '—' },
+        ]}
+      />
 
-        <Card>
-          <CardHeader>
-            <CardTitle className="flex items-center gap-2">
-              <Sparkles className="size-4 text-accent" />
-              Token Metadata ({metaEntries.length})
-            </CardTitle>
-            <CardDescription>Key-value labels attached when this token was minted.</CardDescription>
-          </CardHeader>
-          <CardContent>
-            {metaEntries.length === 0 ? (
-              <p className="text-xs text-fg-subtle">No custom metadata attached to this token.</p>
-            ) : (
-              <div className="divide-y divide-hairline rounded-lg border border-hairline bg-canvas/50">
-                {metaEntries.map(([key, val]) => (
-                  <div
-                    key={key}
-                    className="flex items-center justify-between gap-4 px-3 py-2 text-xs"
-                  >
-                    <span className="font-mono text-fg-muted">{key}</span>
-                    <span className="truncate font-mono text-fg">{val}</span>
-                  </div>
-                ))}
-              </div>
-            )}
-          </CardContent>
-        </Card>
+      <div className="flex flex-wrap items-center gap-2">
+        {tokenInfo.renewable ? (
+          <Button variant="secondary" disabled={isRenewing} onClick={() => void renewNow()}>
+            <RefreshCw className={cn('size-3.5', isRenewing && 'animate-spin')} />
+            {isRenewing ? 'Renewing…' : 'Renew'}
+          </Button>
+        ) : null}
+        <Button
+          variant="ghost"
+          className="-ml-3 text-danger hover:bg-danger/10 hover:text-danger"
+          onClick={() => setRevokeOpen(true)}
+        >
+          Revoke this token
+        </Button>
+        {expiresDate ? (
+          <span className="text-xs text-fg-subtle" title={expiresDate.toISOString()}>
+            Expires {isoDateLabel(expiresDate)} · {relativeAgoLabel(expiresDate)}
+          </span>
+        ) : null}
       </div>
 
-      {/* Revoke Self Confirmation */}
-      <AlertDialog open={revokeDialogOpen} onOpenChange={setRevokeDialogOpen}>
+      {metaEntries.length > 0 ? (
+        <Section title="Token metadata">
+          <div className="divide-y divide-hairline rounded-lg border border-hairline bg-row">
+            {metaEntries.map(([key, val]) => (
+              <div key={key} className="flex h-9 items-center justify-between gap-4 px-3">
+                <span className="font-mono text-sm text-fg-muted">{key}</span>
+                <span className="truncate font-mono text-sm text-fg">{val}</span>
+              </div>
+            ))}
+          </div>
+        </Section>
+      ) : null}
+
+      <AlertDialog open={revokeOpen} onOpenChange={setRevokeOpen}>
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle className="flex items-center gap-2 text-danger">
-              <AlertTriangle className="size-4" />
-              Revoke Current Token?
-            </AlertDialogTitle>
+            <AlertDialogTitle>Revoke this token?</AlertDialogTitle>
             <AlertDialogDescription>
-              This immediately calls{' '}
-              <code className="font-mono">POST /v1/auth/token/revoke-self</code> and permanently
-              invalidates your active token ({tokenInfo.display_name}). Any child leases created by
-              this token will also be revoked, and you will be signed out.
+              This revokes <span className="font-mono text-fg">{tokenInfo.display_name}</span> and
+              anything issued from it, and signs you out. This cannot be undone.
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
-            <Button
-              variant="outline"
-              onClick={() => setRevokeDialogOpen(false)}
-              disabled={revoking}
-            >
+            <Button variant="outline" onClick={() => setRevokeOpen(false)} disabled={revoking}>
               Cancel
             </Button>
-            <Button
-              variant="destructive"
-              onClick={() => void handleRevokeSelf()}
-              disabled={revoking}
-            >
-              {revoking ? 'Revoking…' : 'Revoke & Sign Out'}
+            <Button variant="destructive" onClick={() => void handleRevoke()} disabled={revoking}>
+              {revoking ? 'Revoking…' : 'Revoke token'}
             </Button>
           </AlertDialogFooter>
         </AlertDialogContent>
@@ -570,274 +527,192 @@ function SessionTab({ onInspectPolicy }: { onInspectPolicy: (policy: string) => 
   )
 }
 
-// ---------------------------------------------------------------------------
-// Tab 2: Interactive Path Capabilities Tester
-// ---------------------------------------------------------------------------
+/* -------------------------------------------------------------- Capabilities */
+
+interface CapabilityCheck {
+  path: string
+  capabilities: string[]
+}
 
 function CapabilitiesTab() {
   const client = useOpenBaoClient()
-  const [results, setResults] = useState<Array<{ path: string; capabilities: string[] }>>([])
+  const [history, setHistory] = useState<CapabilityCheck[]>([])
   const [evalError, setEvalError] = useState<string | null>(null)
-  const [isEvaluating, setIsEvaluating] = useState(false)
-  const initialEvalDoneRef = useRef(false)
-
-  const evaluatePaths = useCallback(
-    async (rawText: string) => {
-      const paths = Array.from(
-        new Set(
-          rawText
-            .split('\n')
-            .map((line) => line.trim().replace(/^\/+/, ''))
-            .filter((line) => line.length > 0),
-        ),
-      )
-      if (paths.length === 0) return
-
-      setIsEvaluating(true)
-      setEvalError(null)
-      try {
-        const capMap = await client.capabilitiesSelf(paths)
-        setResults(
-          paths.map((path) => ({
-            path,
-            capabilities: capMap[path] ?? ['deny'],
-          })),
-        )
-      } catch (err) {
-        const msg =
-          err instanceof OpenBaoError
-            ? err.errors[0] || `HTTP ${err.status}`
-            : err instanceof Error
-              ? err.message
-              : 'Failed to evaluate path capabilities'
-        setEvalError(msg)
-        toast.error(msg)
-      } finally {
-        setIsEvaluating(false)
-      }
-    },
-    [client],
-  )
+  const [evaluating, setEvaluating] = useState(false)
+  const [copiedPath, setCopiedPath] = useState<string | null>(null)
 
   const form = useForm({
-    defaultValues: {
-      pathsText: DEFAULT_CAPABILITY_PATHS,
-    },
-    validators: {
-      onChange: capabilitiesFormSchema,
-    },
+    defaultValues: { path: '' },
+    validators: { onChange: capabilityPathSchema },
     onSubmit: async ({ value }) => {
-      await evaluatePaths(value.pathsText)
+      const path = value.path.trim().replace(/^\/+/, '')
+      if (!path) return
+      setEvaluating(true)
+      setEvalError(null)
+      try {
+        const caps = await client.capabilitiesSelf([path])
+        const entry = { path, capabilities: caps[path] ?? ['deny'] }
+        setHistory((prev) => [entry, ...prev.filter((item) => item.path !== path)].slice(0, 20))
+      } catch (err) {
+        setEvalError(errorMessage(err, 'Failed to check capabilities'))
+      } finally {
+        setEvaluating(false)
+      }
     },
   })
 
-  useEffect(() => {
-    if (initialEvalDoneRef.current) return
-    initialEvalDoneRef.current = true
-    void evaluatePaths(DEFAULT_CAPABILITY_PATHS)
-  }, [evaluatePaths])
-
   return (
-    <div className="grid gap-4 lg:grid-cols-5">
-      {/* Input Form */}
-      <Card className="lg:col-span-2">
-        <CardHeader>
-          <CardTitle className="flex items-center gap-2">
-            <ShieldCheck className="size-4 text-accent" />
-            Path Capabilities Tester
-          </CardTitle>
-          <CardDescription>
-            Evaluate effective capabilities for your current token via{' '}
-            <code className="font-mono">POST /v1/sys/capabilities-self</code>.
-          </CardDescription>
-        </CardHeader>
-        <CardContent>
-          <form
-            onSubmit={(e) => {
-              e.preventDefault()
-              e.stopPropagation()
-              void form.handleSubmit()
-            }}
-            className="space-y-4"
-          >
-            <form.Field
-              name="pathsText"
-              validators={{ onChange: capabilitiesFormSchema.shape.pathsText }}
-            >
-              {(field) => {
-                const err = field.state.meta.errors[0]
-                return (
-                  <div className="space-y-1.5">
-                    <div className="flex items-center justify-between">
-                      <Label htmlFor="cap-paths">OpenBao Paths (one per line)</Label>
-                      <button
-                        type="button"
-                        onClick={() => field.handleChange(DEFAULT_CAPABILITY_PATHS)}
-                        className="cursor-pointer text-[11px] font-medium text-accent hover:underline"
-                      >
-                        Reset samples
-                      </button>
-                    </div>
-                    <Textarea
-                      id="cap-paths"
-                      rows={8}
-                      value={field.state.value}
-                      onBlur={field.handleBlur}
-                      onChange={(e) => field.handleChange(e.target.value)}
-                      placeholder="secret/data/payments-api/development"
-                      className="font-mono text-xs leading-relaxed"
-                    />
-                    {field.state.meta.isTouched && err ? (
-                      <p className="text-[11px] text-danger">{formatFieldError(err)}</p>
-                    ) : null}
-                  </div>
-                )
-              }}
-            </form.Field>
-
-            <form.Subscribe selector={(s) => [s.isSubmitting, s.canSubmit]}>
-              {([isSubmitting, canSubmit]) => (
-                <Button
-                  type="submit"
-                  className="w-full"
-                  disabled={!canSubmit || isSubmitting || isEvaluating}
-                >
-                  <Play className="size-3.5" />
-                  {isSubmitting || isEvaluating ? 'Evaluating…' : 'Check Capabilities'}
-                </Button>
-              )}
-            </form.Subscribe>
-
-            {/* Legend */}
-            <div className="rounded-lg border border-hairline bg-canvas/60 p-3">
-              <div className="mb-2 text-[10px] font-semibold tracking-wider text-fg-subtle uppercase">
-                Capability Legend
-              </div>
-              <div className="flex flex-wrap gap-1.5">
-                {(
-                  [
-                    'create',
-                    'read',
-                    'update',
-                    'patch',
-                    'delete',
-                    'list',
-                    'sudo',
-                    'deny',
-                    'root',
-                  ] as const
-                ).map((cap) => (
-                  <span
-                    key={cap}
-                    className={cn(
-                      'inline-flex items-center rounded-md border px-1.5 py-0.5 font-mono text-[10px]',
-                      capabilityBadgeClass(cap),
+    <div className="flex flex-col gap-8">
+      <form
+        className="w-full"
+        onSubmit={(e) => {
+          e.preventDefault()
+          e.stopPropagation()
+          void form.handleSubmit()
+        }}
+      >
+        <form.Field name="path" validators={{ onChange: capabilityPathSchema.shape.path }}>
+          {(field) => {
+            const err = field.state.meta.errors[0]
+            return (
+              <div className="flex flex-col gap-1.5">
+                <Label htmlFor="capability-path">Path</Label>
+                <div className="flex gap-2">
+                  <Input
+                    id="capability-path"
+                    value={field.state.value}
+                    onBlur={field.handleBlur}
+                    onChange={(e) => field.handleChange(e.target.value)}
+                    placeholder="secret/data/payments-api/development"
+                    className="flex-1 font-mono"
+                    autoFocus
+                  />
+                  <form.Subscribe selector={(s) => [s.isSubmitting, s.canSubmit]}>
+                    {([isSubmitting, canSubmit]) => (
+                      <Button type="submit" disabled={!canSubmit || isSubmitting || evaluating}>
+                        {isSubmitting || evaluating ? 'Checking…' : 'Check'}
+                      </Button>
                     )}
-                  >
-                    {cap}
-                  </span>
-                ))}
-              </div>
-            </div>
-          </form>
-        </CardContent>
-      </Card>
-
-      {/* Results Table */}
-      <Card className="lg:col-span-3">
-        <CardHeader className="flex-row items-center justify-between space-y-0">
-          <div>
-            <CardTitle>Evaluated Capabilities</CardTitle>
-            <CardDescription>
-              {results.length > 0
-                ? `${results.length} path${results.length === 1 ? '' : 's'} evaluated against your active token`
-                : 'Submit paths to inspect effective ACL permissions.'}
-            </CardDescription>
-          </div>
-          {results.length > 0 ? (
-            <Badge variant="outline" className="font-mono tabular-nums">
-              {results.length} paths
-            </Badge>
-          ) : null}
-        </CardHeader>
-        <CardContent>
-          {evalError ? (
-            <div className="mb-4 rounded-xl border border-danger/35 bg-danger/10 px-3.5 py-2.5 text-xs text-danger">
-              {evalError}
-            </div>
-          ) : null}
-
-          {isEvaluating && results.length === 0 ? (
-            <div className="space-y-2.5">
-              <Skeleton className="h-12 rounded-lg" />
-              <Skeleton className="h-12 rounded-lg" />
-              <Skeleton className="h-12 rounded-lg" />
-            </div>
-          ) : results.length === 0 ? (
-            <div className="flex flex-col items-center justify-center rounded-xl border border-dashed border-hairline py-12 text-center">
-              <ShieldCheck className="mb-2 size-6 text-fg-subtle" />
-              <p className="text-xs font-medium text-fg">No paths evaluated yet</p>
-              <p className="mt-1 text-[11px] text-fg-muted">
-                Enter one or more OpenBao paths and click Check Capabilities.
-              </p>
-            </div>
-          ) : (
-            <div className="divide-y divide-hairline overflow-hidden rounded-xl border border-hairline bg-canvas/50">
-              {results.map((row) => (
-                <div
-                  key={row.path}
-                  className="flex flex-col gap-2 px-4 py-3 sm:flex-row sm:items-center sm:justify-between"
-                >
-                  <code className="truncate font-mono text-xs text-fg">{row.path}</code>
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    {row.capabilities.map((cap) => (
-                      <span
-                        key={`${row.path}-${cap}`}
-                        className={cn(
-                          'inline-flex items-center rounded-md border px-2 py-0.5 font-mono text-[11px]',
-                          capabilityBadgeClass(cap),
-                        )}
-                      >
-                        {cap}
-                      </span>
-                    ))}
-                  </div>
+                  </form.Subscribe>
                 </div>
-              ))}
-            </div>
-          )}
-        </CardContent>
-      </Card>
+                {field.state.meta.isTouched && err ? (
+                  <p className="text-xs text-danger">{formatFormError(err)}</p>
+                ) : null}
+              </div>
+            )
+          }}
+        </form.Field>
+        {evalError ? <p className="mt-2 text-sm text-danger">{evalError}</p> : null}
+      </form>
+
+      <Section title="Checked this session">
+        {history.length === 0 ? (
+          <EmptyState
+            icon={<ShieldCheck />}
+            title="No paths checked yet"
+            description="Enter a path above to see what this token can do there."
+          />
+        ) : (
+          <ScrollableTable>
+            <Table>
+              <THead>
+                <Tr>
+                  <Th>Path</Th>
+                  <Th>Capabilities</Th>
+                  <Th className="w-16" aria-label="Row actions" />
+                </Tr>
+              </THead>
+              <tbody>
+                {history.map((row) => (
+                  <Tr key={row.path}>
+                    <Td className="font-mono">{row.path}</Td>
+                    <Td>
+                      <span className="font-mono text-sm">
+                        {row.capabilities.map((cap, i) => (
+                          <span key={`${cap}-${i}`}>
+                            {i > 0 ? <span className="text-fg-subtle">, </span> : null}
+                            <span
+                              className={cn(
+                                cap === 'deny' && 'font-medium text-danger',
+                                cap === 'sudo' && 'text-warning',
+                                cap !== 'deny' && cap !== 'sudo' && 'text-fg',
+                              )}
+                            >
+                              {cap}
+                            </span>
+                          </span>
+                        ))}
+                      </span>
+                    </Td>
+                    <Td>
+                      <RowActions>
+                        <Button
+                          size="icon-sm"
+                          variant="ghost"
+                          aria-label={`Copy ${row.path}`}
+                          onClick={() =>
+                            void copyText(row.path, () => {
+                              setCopiedPath(row.path)
+                              window.setTimeout(() => setCopiedPath(null), 1600)
+                            })
+                          }
+                        >
+                          {copiedPath === row.path ? (
+                            <Check className="size-3.5 text-success" />
+                          ) : (
+                            <Copy className="size-3.5" />
+                          )}
+                        </Button>
+                      </RowActions>
+                    </Td>
+                  </Tr>
+                ))}
+              </tbody>
+            </Table>
+          </ScrollableTable>
+        )}
+      </Section>
     </div>
   )
 }
 
-// ---------------------------------------------------------------------------
-// Tab 3: ACL Policies Manager
-// ---------------------------------------------------------------------------
+/* ----------------------------------------------------------------- Policies */
+
+const CREATE_PROBE_PATH = 'sys/policies/acl/new-policy'
+
+function hasWriteCap(caps: string[] | undefined): boolean {
+  if (!caps) return false
+  return caps.some((cap) => ['create', 'update', 'sudo', 'root'].includes(cap))
+}
+
+function hasDeleteCap(caps: string[] | undefined): boolean {
+  if (!caps) return false
+  return caps.some((cap) => ['delete', 'sudo', 'root'].includes(cap))
+}
 
 function PoliciesTab({
   selectedPolicy,
   onSelectPolicy,
+  onRegisterCreateAction,
   onTestCapabilities,
 }: {
   selectedPolicy?: string
   onSelectPolicy: (policy?: string) => void
+  /** Registers the page-header "New policy" action (lives in AccessView's PageHeader). */
+  onRegisterCreateAction?: (action: { disabled: boolean; onCreate: () => void } | null) => void
   onTestCapabilities: () => void
 }) {
   const client = useOpenBaoClient()
   const queryClient = useQueryClient()
-
   const [filter, setFilter] = useState('')
-  const [editorMode, setEditorMode] = useState<'create' | 'edit' | null>(null)
-  const [editorInitial, setEditorInitial] = useState<{ name: string; policy: string }>({
-    name: '',
-    policy: HCL_TEMPLATE,
-  })
+  const [creating, setCreating] = useState(false)
   const [deleteTarget, setDeleteTarget] = useState<string | null>(null)
   const [deleting, setDeleting] = useState(false)
 
-  const policiesQuery = useQuery(baoQueries.policies(client))
+  const policiesQuery = useQuery({
+    ...baoQueries.policies(client),
+    placeholderData: keepPreviousData,
+  })
 
   const policies = useMemo(() => {
     const list = policiesQuery.data ?? []
@@ -850,264 +725,177 @@ function PoliciesTab({
     })
   }, [policiesQuery.data])
 
-  const filteredPolicies = useMemo(() => {
+  const filtered = useMemo(() => {
     const q = filter.trim().toLowerCase()
     if (!q) return policies
-    return policies.filter((p) => p.toLowerCase().includes(q))
+    return policies.filter((name) => name.toLowerCase().includes(q))
   }, [policies, filter])
 
-  const effectivePolicy = selectedPolicy || policies[0] || ''
-
-  const policyDetailQuery = useQuery({
-    ...baoQueries.policy(client, effectivePolicy),
-    enabled: Boolean(effectivePolicy) && effectivePolicy !== 'root',
+  const detailQueries = useQueries({
+    queries: policies.map((name) => ({
+      ...baoQueries.policy(client, name),
+      enabled: name !== 'root',
+    })),
   })
 
-  const isPermissionDenied =
-    policiesQuery.error instanceof OpenBaoError && policiesQuery.error.isPermissionDenied
+  const ruleCounts = useMemo(() => {
+    const map = new Map<string, number | null>()
+    policies.forEach((name, i) => {
+      if (name === 'root') {
+        map.set(name, null)
+        return
+      }
+      const hcl = detailQueries[i]?.data?.policy
+      map.set(name, typeof hcl === 'string' ? countPolicyRules(hcl) : null)
+    })
+    return map
+  }, [policies, detailQueries])
 
-  function openCreateDialog() {
-    setEditorInitial({ name: '', policy: HCL_TEMPLATE })
-    setEditorMode('create')
-  }
+  const capPaths = useMemo(
+    () => [...policies.map((name) => `sys/policies/acl/${name}`), CREATE_PROBE_PATH],
+    [policies],
+  )
+  const capsQuery = useQuery({
+    ...baoQueries.capabilities(client, capPaths),
+    enabled: policies.length > 0,
+    placeholderData: keepPreviousData,
+  })
+  const capsFor = (name: string) => capsQuery.data?.[`sys/policies/acl/${name}`]
+  const canCreate = hasWriteCap(capsQuery.data?.[CREATE_PROBE_PATH])
 
-  function openEditDialog(name: string, policyBody: string) {
-    setEditorInitial({ name, policy: policyBody })
-    setEditorMode('edit')
-  }
-
-  async function handleConfirmDelete() {
+  async function handleDelete() {
     if (!deleteTarget) return
     setDeleting(true)
     try {
       await client.deletePolicy(deleteTarget)
-      toast.success(`Deleted policy "${deleteTarget}"`)
+      toast.success(`Deleted policy ${deleteTarget}`)
       await queryClient.invalidateQueries({ queryKey: baoQueryKeys.policies() })
       queryClient.removeQueries({ queryKey: baoQueryKeys.policy(deleteTarget) })
-      if (selectedPolicy === deleteTarget) {
-        onSelectPolicy(undefined)
-      }
+      if (selectedPolicy === deleteTarget) onSelectPolicy(undefined)
       setDeleteTarget(null)
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : 'Failed to delete policy')
+      toast.error(errorMessage(err, 'Failed to delete policy'))
     } finally {
       setDeleting(false)
     }
   }
 
-  if (isPermissionDenied) {
+  const showFilter = policies.length >= FILTER_MIN_ROWS
+
+  useEffect(() => {
+    onRegisterCreateAction?.({
+      disabled: !canCreate || creating,
+      onCreate: () => setCreating(true),
+    })
+  }, [canCreate, creating, onRegisterCreateAction])
+
+  if (policiesQuery.isPending) {
+    return <TableSkeleton />
+  }
+
+  if (policiesQuery.isError && isDenied(policiesQuery.error)) {
     return (
-      <Card className="border-warning/35">
-        <CardContent className="flex flex-col items-center justify-center py-14 text-center">
-          <div className="mb-3 flex size-11 items-center justify-center rounded-2xl border border-warning/35 bg-warning/10 text-warning">
-            <Lock className="size-5" />
-          </div>
-          <h3 className="text-sm font-semibold text-fg">Permission Denied (403)</h3>
-          <p className="mt-1.5 max-w-md text-xs leading-relaxed text-fg-muted">
-            Your active token does not have <code className="font-mono">list</code> permission on{' '}
-            <code className="font-mono">sys/policies/acl</code>. Switch to a privileged token or
-            verify your effective permissions in the Capabilities Tester.
-          </p>
-          <Button variant="outline" size="sm" className="mt-4" onClick={onTestCapabilities}>
-            <ShieldCheck className="size-3.5" />
-            Open Capabilities Tester
+      <DeniedState
+        title="No permission to list policies"
+        description={
+          <>
+            This token cannot list <span className="font-mono">sys/policies/acl</span>. Check what
+            this token can do on that path.
+          </>
+        }
+        action={
+          <Button variant="secondary" size="sm" onClick={onTestCapabilities}>
+            Check capabilities
           </Button>
-        </CardContent>
-      </Card>
+        }
+      />
     )
   }
 
   if (policiesQuery.isError) {
     return (
-      <Card className="border-danger/35">
-        <CardContent className="py-10 text-center text-xs text-danger">
-          {policiesQuery.error instanceof Error
-            ? policiesQuery.error.message
-            : 'Failed to load ACL policies'}
-        </CardContent>
-      </Card>
+      <ErrorState
+        message={errorMessage(policiesQuery.error, 'Failed to load policies')}
+        onRetry={() => void policiesQuery.refetch()}
+      />
     )
   }
 
   return (
-    <div className="grid gap-4 lg:grid-cols-12">
-      {/* Left Rail: Policy List */}
-      <Card className="lg:col-span-4">
-        <CardHeader className="flex-row items-center justify-between space-y-0">
-          <div>
-            <CardTitle>ACL Policies ({policies.length})</CardTitle>
-            <CardDescription>/v1/sys/policies/acl</CardDescription>
-          </div>
-          <Button size="xs" onClick={openCreateDialog}>
-            <Plus className="size-3.5" />
-            New Policy
-          </Button>
-        </CardHeader>
-        <CardContent className="space-y-3">
-          <div className="relative">
-            <Search className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-fg-subtle" />
-            <Input
-              value={filter}
-              onChange={(e) => setFilter(e.target.value)}
-              placeholder="Filter policies…"
-              className="h-8 pl-8 text-xs"
-            />
-          </div>
+    <div className="flex flex-col gap-3">
+      {showFilter ? (
+        <FilterInput
+          value={filter}
+          onChange={setFilter}
+          placeholder="Filter policies"
+          label="Filter policies"
+        />
+      ) : null}
 
-          {policiesQuery.isLoading ? (
-            <div className="space-y-2">
-              <Skeleton className="h-9 rounded-lg" />
-              <Skeleton className="h-9 rounded-lg" />
-              <Skeleton className="h-9 rounded-lg" />
-            </div>
-          ) : filteredPolicies.length === 0 ? (
-            <p className="py-6 text-center text-xs text-fg-subtle">No matching policies found.</p>
-          ) : (
-            <div className="max-h-[480px] space-y-1 overflow-y-auto pr-0.5">
-              {filteredPolicies.map((name) => {
-                const active = name === effectivePolicy
-                const isProtected = PROTECTED_POLICIES.has(name)
-                return (
-                  <button
-                    key={name}
-                    type="button"
-                    onClick={() => onSelectPolicy(name)}
-                    className={cn(
-                      'flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg border px-3 py-2 text-left text-xs transition-colors',
-                      active
-                        ? 'border-accent/45 bg-accent-soft text-accent'
-                        : 'border-transparent bg-canvas/50 text-fg-muted hover:border-hairline hover:bg-surface-elevated hover:text-fg',
-                    )}
-                  >
-                    <span className="flex min-w-0 items-center gap-2">
-                      <FileCode2 className="size-3.5 shrink-0" />
-                      <span className="truncate font-mono font-medium">{name}</span>
-                    </span>
-                    {isProtected ? (
-                      <Badge
-                        variant={name === 'root' ? 'danger' : 'secondary'}
-                        className="text-[9px]"
-                      >
-                        built-in
-                      </Badge>
-                    ) : null}
-                  </button>
-                )
-              })}
-            </div>
-          )}
-        </CardContent>
-      </Card>
-
-      {/* Right Panel: Policy Inspector */}
-      <Card className="lg:col-span-8">
-        {!effectivePolicy ? (
-          <CardContent className="flex flex-col items-center justify-center py-16 text-center">
-            <FileCode2 className="mb-2 size-6 text-fg-subtle" />
-            <p className="text-sm font-medium text-fg">Select a policy to inspect</p>
-            <p className="mt-1 text-xs text-fg-muted">
-              Choose an ACL policy from the left panel or create a new one.
-            </p>
-          </CardContent>
-        ) : (
-          <>
-            <CardHeader className="flex-row flex-wrap items-start justify-between gap-3 space-y-0">
-              <div>
-                <div className="flex items-center gap-2">
-                  <CardTitle className="font-mono text-base">{effectivePolicy}</CardTitle>
-                  {PROTECTED_POLICIES.has(effectivePolicy) ? (
-                    <Badge variant={effectivePolicy === 'root' ? 'danger' : 'secondary'}>
-                      Protected built-in
-                    </Badge>
-                  ) : (
-                    <Badge variant="outline">Custom ACL</Badge>
-                  )}
-                </div>
-                <CardDescription className="mt-1 font-mono text-[11px]">
-                  sys/policies/acl/{effectivePolicy}
-                </CardDescription>
-              </div>
-              <div className="flex items-center gap-2">
-                {effectivePolicy !== 'root' ? (
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    disabled={!policyDetailQuery.data}
-                    onClick={() => {
-                      if (policyDetailQuery.data) {
-                        openEditDialog(effectivePolicy, policyDetailQuery.data.policy)
-                      }
-                    }}
-                  >
-                    <Pencil className="size-3.5" />
-                    Edit HCL
-                  </Button>
-                ) : null}
-                {!PROTECTED_POLICIES.has(effectivePolicy) ? (
-                  <Button
-                    size="sm"
-                    variant="destructive"
-                    onClick={() => setDeleteTarget(effectivePolicy)}
-                  >
-                    <Trash2 className="size-3.5" />
-                    Delete
-                  </Button>
-                ) : null}
-              </div>
-            </CardHeader>
-            <CardContent>
-              {effectivePolicy === 'root' ? (
-                <div className="rounded-xl border border-danger/30 bg-danger/10 p-4 text-xs leading-relaxed text-fg">
-                  <div className="mb-1 flex items-center gap-2 font-semibold text-danger">
-                    <ShieldAlert className="size-4" />
-                    Built-in Root Policy
-                  </div>
-                  <p className="text-fg-muted">
-                    The <code className="font-mono text-fg">root</code> policy is a built-in
-                    superuser policy managed internally by OpenBao. It grants unrestricted access to
-                    all paths and cannot be modified or deleted.
-                  </p>
-                </div>
-              ) : policyDetailQuery.isLoading ? (
-                <Skeleton className="h-64 rounded-lg" />
-              ) : policyDetailQuery.isError ? (
-                <div className="rounded-xl border border-danger/35 bg-danger/10 px-4 py-3 text-xs text-danger">
-                  {policyDetailQuery.error instanceof OpenBaoError &&
-                  policyDetailQuery.error.isPermissionDenied
-                    ? `Permission denied reading policy "${effectivePolicy}".`
-                    : policyDetailQuery.error instanceof Error
-                      ? policyDetailQuery.error.message
-                      : 'Failed to load policy HCL'}
-                </div>
-              ) : policyDetailQuery.data ? (
-                <CodeBlock
-                  value={policyDetailQuery.data.policy || '# Empty policy'}
-                  label={`${effectivePolicy}.hcl`}
-                  maxHeightClass="max-h-[460px]"
-                />
-              ) : null}
-            </CardContent>
-          </>
-        )}
-      </Card>
-
-      {/* Create / Edit Policy Modal */}
-      {editorMode ? (
-        <PolicyEditorDialog
-          mode={editorMode}
-          initialName={editorInitial.name}
-          initialPolicy={editorInitial.policy}
-          onClose={() => setEditorMode(null)}
-          onSaved={async (savedName) => {
+      {creating ? (
+        <PolicyCreateForm
+          onCancel={() => setCreating(false)}
+          onCreated={async (name) => {
+            setCreating(false)
             await queryClient.invalidateQueries({ queryKey: baoQueryKeys.policies() })
-            await queryClient.invalidateQueries({ queryKey: baoQueryKeys.policy(savedName) })
-            onSelectPolicy(savedName)
-            setEditorMode(null)
+            onSelectPolicy(name)
           }}
         />
       ) : null}
 
-      {/* Delete Policy AlertDialog */}
+      {policies.length === 0 ? (
+        <EmptyState
+          icon={<ScrollText />}
+          title="No policies"
+          description="Policies returned by sys/policies/acl will appear here."
+        />
+      ) : filtered.length === 0 ? (
+        <EmptyState
+          icon={<SearchX />}
+          title="No matching policies"
+          description={`Nothing matches “${filter.trim()}”.`}
+        />
+      ) : (
+        <div className="overflow-x-auto">
+          <TableShell>
+            <Table>
+              <THead>
+                <Tr>
+                  <Th>Policy</Th>
+                  <Th className="w-36">Paths</Th>
+                  <Th className="w-24" aria-label="Row actions" />
+                </Tr>
+              </THead>
+              <tbody>
+                {filtered.map((name) => {
+                  const detail = detailQueries[policies.indexOf(name)]
+                  const expanded = selectedPolicy === name
+                  const rules = ruleCounts.get(name)
+                  const protectedPolicy = PROTECTED_POLICIES.has(name)
+                  return (
+                    <PolicyRowFragment
+                      key={name}
+                      name={name}
+                      expanded={expanded}
+                      rules={rules}
+                      protectedPolicy={protectedPolicy}
+                      canEdit={hasWriteCap(capsFor(name))}
+                      canDelete={!protectedPolicy && hasDeleteCap(capsFor(name))}
+                      detailPolicy={detail?.data?.policy}
+                      detailPending={Boolean(detail?.isPending)}
+                      detailError={detail?.error ?? null}
+                      capsLoaded={!capsQuery.isPending}
+                      onToggle={() => onSelectPolicy(expanded ? undefined : name)}
+                      onDelete={() => setDeleteTarget(name)}
+                    />
+                  )
+                })}
+              </tbody>
+            </Table>
+          </TableShell>
+        </div>
+      )}
+
       <AlertDialog
         open={Boolean(deleteTarget)}
         onOpenChange={(open) => {
@@ -1116,22 +904,18 @@ function PoliciesTab({
       >
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>Delete ACL Policy?</AlertDialogTitle>
+            <AlertDialogTitle>Delete policy?</AlertDialogTitle>
             <AlertDialogDescription>
-              Permanently delete policy <code className="font-mono text-fg">{deleteTarget}</code>?
-              Any tokens referencing this policy will lose the capabilities it granted.
+              Permanently delete <span className="font-mono text-fg">{deleteTarget}</span>. Tokens
+              using it lose the access it grants. This cannot be undone.
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
             <Button variant="outline" onClick={() => setDeleteTarget(null)} disabled={deleting}>
               Cancel
             </Button>
-            <Button
-              variant="destructive"
-              onClick={() => void handleConfirmDelete()}
-              disabled={deleting}
-            >
-              {deleting ? 'Deleting…' : 'Delete Policy'}
+            <Button variant="destructive" onClick={() => void handleDelete()} disabled={deleting}>
+              {deleting ? 'Deleting…' : 'Delete policy'}
             </Button>
           </AlertDialogFooter>
         </AlertDialogContent>
@@ -1140,327 +924,876 @@ function PoliciesTab({
   )
 }
 
-function PolicyEditorDialog({
-  mode,
-  initialName,
-  initialPolicy,
-  onClose,
-  onSaved,
+function PolicyRowFragment({
+  name,
+  expanded,
+  rules,
+  protectedPolicy,
+  canEdit,
+  canDelete,
+  detailPolicy,
+  detailPending,
+  detailError,
+  capsLoaded,
+  onToggle,
+  onDelete,
 }: {
-  mode: 'create' | 'edit'
-  initialName: string
-  initialPolicy: string
-  onClose: () => void
-  onSaved: (name: string) => Promise<void>
+  name: string
+  expanded: boolean
+  rules: number | null | undefined
+  protectedPolicy: boolean
+  canEdit: boolean
+  canDelete: boolean
+  detailPolicy?: string
+  detailPending: boolean
+  detailError: unknown
+  capsLoaded: boolean
+  onToggle: () => void
+  onDelete: () => void
 }) {
   const client = useOpenBaoClient()
+  const queryClient = useQueryClient()
+  const [editing, setEditing] = useState(false)
+  const [draft, setDraft] = useState('')
+  const [saving, setSaving] = useState(false)
+  const [saveError, setSaveError] = useState<string | null>(null)
 
+  function startEdit() {
+    setDraft(detailPolicy ?? '')
+    setSaveError(null)
+    setEditing(true)
+  }
+
+  async function save() {
+    if (!draft.trim()) {
+      setSaveError('HCL policy body is required')
+      return
+    }
+    setSaving(true)
+    setSaveError(null)
+    try {
+      await client.writePolicy(name, draft)
+      toast.success(`Saved policy ${name}`)
+      await queryClient.invalidateQueries({ queryKey: baoQueryKeys.policies() })
+      await queryClient.invalidateQueries({ queryKey: baoQueryKeys.policy(name) })
+      setEditing(false)
+    } catch (err) {
+      setSaveError(errorMessage(err, 'Failed to save policy'))
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  return (
+    <>
+      <Tr interactive onClick={onToggle}>
+        <Td>
+          <span className="flex min-w-0 items-center gap-1.5">
+            {expanded ? (
+              <ChevronDown className="size-4 shrink-0 text-fg-subtle" />
+            ) : (
+              <ChevronRight className="size-4 shrink-0 text-fg-subtle" />
+            )}
+            <span className="truncate font-mono">{name}</span>
+            {protectedPolicy ? <Badge variant="secondary">built-in</Badge> : null}
+          </span>
+        </Td>
+        <Td>
+          {name === 'root' ? (
+            <span className="text-fg-muted">all paths</span>
+          ) : rules === null || rules === undefined ? (
+            <span className="text-fg-subtle">—</span>
+          ) : (
+            <span className="whitespace-nowrap">
+              <span className="font-mono tabular-nums">{rules}</span>{' '}
+              <span className="text-fg-muted">{rules === 1 ? 'path' : 'paths'}</span>
+            </span>
+          )}
+        </Td>
+        <Td>
+          <RowActions>
+            {canEdit && name !== 'root' && detailPolicy !== undefined ? (
+              <Button
+                size="icon-sm"
+                variant="ghost"
+                aria-label={`Edit ${name}`}
+                onClick={(e) => {
+                  e.stopPropagation()
+                  onToggle()
+                  window.setTimeout(startEdit, 0)
+                }}
+              >
+                <Pencil className="size-3.5" />
+              </Button>
+            ) : null}
+            {canDelete ? (
+              <Button
+                size="icon-sm"
+                variant="ghost"
+                aria-label={`Delete ${name}`}
+                onClick={(e) => {
+                  e.stopPropagation()
+                  onDelete()
+                }}
+              >
+                <Trash2 className="size-3.5" />
+              </Button>
+            ) : null}
+          </RowActions>
+        </Td>
+      </Tr>
+      {expanded ? (
+        <Tr>
+          <Td colSpan={3} className="py-3">
+            {name === 'root' ? (
+              <p className="max-w-2xl text-sm text-fg-muted">
+                The root policy is built into OpenBao. It grants unrestricted access and cannot be
+                edited or deleted.
+              </p>
+            ) : editing ? (
+              <div className="flex max-w-3xl flex-col gap-2">
+                <Textarea
+                  value={draft}
+                  onChange={(e) => setDraft(e.target.value)}
+                  rows={12}
+                  className="font-mono text-sm"
+                  aria-label={`Edit ${name} policy`}
+                  autoFocus
+                />
+                {saveError ? <p className="text-xs text-danger">{saveError}</p> : null}
+                <div className="flex gap-2">
+                  <Button size="sm" onClick={() => void save()} disabled={saving || !draft.trim()}>
+                    {saving ? 'Saving…' : 'Save'}
+                  </Button>
+                  <Button size="sm" variant="ghost" onClick={() => setEditing(false)}>
+                    Cancel
+                  </Button>
+                </div>
+              </div>
+            ) : detailPending ? (
+              <Skeleton className="h-40 w-full max-w-3xl" />
+            ) : detailError ? (
+              <p className="text-sm text-danger">
+                {isDenied(detailError)
+                  ? `This token cannot read sys/policies/acl/${name}.`
+                  : errorMessage(detailError, 'Failed to load policy')}
+              </p>
+            ) : (
+              <div className="flex flex-col gap-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-mono text-xs text-fg-subtle">sys/policies/acl/{name}</span>
+                  <div className="flex gap-2">
+                    {canEdit ? (
+                      <Button size="sm" variant="secondary" onClick={startEdit}>
+                        <Pencil className="size-3.5" />
+                        Edit
+                      </Button>
+                    ) : null}
+                    {canDelete ? (
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        className="text-danger hover:bg-danger/10 hover:text-danger"
+                        onClick={onDelete}
+                      >
+                        <Trash2 className="size-3.5" />
+                        Delete
+                      </Button>
+                    ) : null}
+                  </div>
+                </div>
+                <CodeBlock
+                  value={detailPolicy || '# Empty policy'}
+                  label={`${name}.hcl`}
+                  maxHeightClass="max-h-96"
+                />
+                {capsLoaded && !canEdit ? (
+                  <p className="text-xs text-fg-subtle">
+                    This token cannot update this policy, so it is read-only.
+                  </p>
+                ) : null}
+              </div>
+            )}
+          </Td>
+        </Tr>
+      ) : null}
+    </>
+  )
+}
+
+function PolicyCreateForm({
+  onCancel,
+  onCreated,
+}: {
+  onCancel: () => void
+  onCreated: (name: string) => Promise<void>
+}) {
+  const client = useOpenBaoClient()
   const form = useForm({
-    defaultValues: {
-      name: initialName,
-      policy: initialPolicy,
-    },
-    validators: {
-      onChange: policyFormSchema,
-    },
+    defaultValues: { name: '', policy: HCL_TEMPLATE },
+    validators: { onChange: policyFormSchema },
     onSubmit: async ({ value }) => {
-      const cleanName = value.name.trim()
-      if (cleanName === 'root') {
-        toast.error('The built-in root policy cannot be modified')
+      const name = value.name.trim()
+      if (name === 'root') {
+        toast.error('The root policy cannot be modified')
         return
       }
       try {
-        await client.writePolicy(cleanName, value.policy)
-        toast.success(
-          mode === 'create' ? `Created policy "${cleanName}"` : `Updated policy "${cleanName}"`,
-        )
-        await onSaved(cleanName)
+        await client.writePolicy(name, value.policy)
+        toast.success(`Created policy ${name}`)
+        await onCreated(name)
       } catch (err) {
-        toast.error(err instanceof Error ? err.message : 'Failed to save policy')
+        toast.error(errorMessage(err, 'Failed to create policy'))
       }
     },
   })
 
   return (
-    <Dialog
-      open
-      onOpenChange={(open) => {
-        if (!open) onClose()
+    <form
+      className="flex max-w-3xl flex-col gap-3 rounded-lg border border-hairline bg-row p-4"
+      onSubmit={(e) => {
+        e.preventDefault()
+        e.stopPropagation()
+        void form.handleSubmit()
       }}
     >
-      <DialogContent className="max-w-2xl">
-        <DialogHeader>
-          <DialogTitle>
-            {mode === 'create' ? 'Create ACL Policy' : `Edit Policy: ${initialName}`}
-          </DialogTitle>
-          <DialogDescription>
-            Write OpenBao HCL policy rules via{' '}
-            <code className="font-mono">PUT /v1/sys/policies/acl/&lt;name&gt;</code>.
-          </DialogDescription>
-        </DialogHeader>
-
-        <form
-          onSubmit={(e) => {
-            e.preventDefault()
-            e.stopPropagation()
-            void form.handleSubmit()
-          }}
-          className="space-y-4"
-        >
-          <form.Field name="name" validators={{ onChange: policyFormSchema.shape.name }}>
-            {(field) => {
-              const err = field.state.meta.errors[0]
-              return (
-                <div className="space-y-1.5">
-                  <Label htmlFor="policy-name">Policy Name</Label>
-                  <Input
-                    id="policy-name"
-                    value={field.state.value}
-                    onBlur={field.handleBlur}
-                    onChange={(e) => field.handleChange(e.target.value)}
-                    disabled={mode === 'edit'}
-                    placeholder="payments-readonly"
-                    className="font-mono text-xs"
-                    autoFocus={mode === 'create'}
-                  />
-                  {field.state.meta.isTouched && err ? (
-                    <p className="text-[11px] text-danger">{formatFieldError(err)}</p>
-                  ) : null}
-                </div>
-              )
-            }}
-          </form.Field>
-
-          <form.Field name="policy" validators={{ onChange: policyFormSchema.shape.policy }}>
-            {(field) => {
-              const err = field.state.meta.errors[0]
-              return (
-                <div className="space-y-1.5">
-                  <div className="flex items-center justify-between">
-                    <Label htmlFor="policy-hcl">HCL Policy Definition</Label>
-                    {mode === 'create' ? (
-                      <button
-                        type="button"
-                        onClick={() => field.handleChange(HCL_TEMPLATE)}
-                        className="cursor-pointer text-[11px] font-medium text-accent hover:underline"
-                      >
-                        Insert template
-                      </button>
-                    ) : null}
-                  </div>
-                  <Textarea
-                    id="policy-hcl"
-                    rows={12}
-                    value={field.state.value}
-                    onBlur={field.handleBlur}
-                    onChange={(e) => field.handleChange(e.target.value)}
-                    className="font-mono text-xs leading-relaxed"
-                    autoFocus={mode === 'edit'}
-                  />
-                  {field.state.meta.isTouched && err ? (
-                    <p className="text-[11px] text-danger">{formatFieldError(err)}</p>
-                  ) : null}
-                </div>
-              )
-            }}
-          </form.Field>
-
-          <DialogFooter>
-            <Button variant="outline" onClick={onClose}>
-              Cancel
+      <form.Field name="name" validators={{ onChange: policyFormSchema.shape.name }}>
+        {(field) => {
+          const err = field.state.meta.errors[0]
+          return (
+            <div className="flex flex-col gap-1.5">
+              <Label htmlFor="new-policy-name">Name</Label>
+              <Input
+                id="new-policy-name"
+                value={field.state.value}
+                onBlur={field.handleBlur}
+                onChange={(e) => field.handleChange(e.target.value)}
+                placeholder="payments-readonly"
+                className="max-w-sm font-mono"
+                autoFocus
+              />
+              {field.state.meta.isTouched && err ? (
+                <p className="text-xs text-danger">{formatFormError(err)}</p>
+              ) : null}
+            </div>
+          )
+        }}
+      </form.Field>
+      <form.Field name="policy" validators={{ onChange: policyFormSchema.shape.policy }}>
+        {(field) => {
+          const err = field.state.meta.errors[0]
+          return (
+            <div className="flex flex-col gap-1.5">
+              <Label htmlFor="new-policy-hcl">HCL</Label>
+              <Textarea
+                id="new-policy-hcl"
+                value={field.state.value}
+                onBlur={field.handleBlur}
+                onChange={(e) => field.handleChange(e.target.value)}
+                rows={10}
+                className="font-mono text-sm"
+              />
+              {field.state.meta.isTouched && err ? (
+                <p className="text-xs text-danger">{formatFormError(err)}</p>
+              ) : null}
+            </div>
+          )
+        }}
+      </form.Field>
+      <div className="flex gap-2">
+        <form.Subscribe selector={(s) => [s.isSubmitting, s.canSubmit]}>
+          {([isSubmitting, canSubmit]) => (
+            <Button type="submit" disabled={!canSubmit || isSubmitting}>
+              {isSubmitting ? 'Creating…' : 'Create policy'}
             </Button>
-            <form.Subscribe selector={(s) => [s.isSubmitting, s.canSubmit]}>
-              {([isSubmitting, canSubmit]) => (
-                <Button type="submit" disabled={!canSubmit || isSubmitting}>
-                  {isSubmitting ? 'Saving…' : mode === 'create' ? 'Create Policy' : 'Save Changes'}
-                </Button>
-              )}
-            </form.Subscribe>
-          </DialogFooter>
-        </form>
-      </DialogContent>
-    </Dialog>
+          )}
+        </form.Subscribe>
+        <Button type="button" variant="ghost" onClick={onCancel}>
+          Cancel
+        </Button>
+      </div>
+    </form>
   )
 }
 
-// ---------------------------------------------------------------------------
-// Tab 4: Secret & Auth Mounts
-// ---------------------------------------------------------------------------
+/* --------------------------------------------------------------- Identities */
+
+function IdentitiesTab() {
+  const client = useOpenBaoClient()
+  const queryClient = useQueryClient()
+  const entitiesQuery = useQuery({
+    ...baoQueries.identityEntities(client),
+    placeholderData: keepPreviousData,
+  })
+  const groupsQuery = useQuery({
+    ...baoQueries.identityGroups(client),
+    placeholderData: keepPreviousData,
+  })
+
+  const entities = entitiesQuery.data ?? []
+  const entityDetails = useQueries({
+    queries: entities.map((entity) => baoQueries.identityEntity(client, entity.id)),
+  })
+
+  const [expandedEntity, setExpandedEntity] = useState<string | null>(null)
+  const [expandedGroup, setExpandedGroup] = useState<string | null>(null)
+  const [creatingGroup, setCreatingGroup] = useState(false)
+  const [groupName, setGroupName] = useState('')
+  const [groupError, setGroupError] = useState<string | null>(null)
+  const [creatingGroupSubmit, setCreatingGroupSubmit] = useState(false)
+  const groups = groupsQuery.data ?? []
+  const groupDetailQuery = useQuery({
+    ...baoQueries.identityGroup(client, expandedGroup ?? ''),
+    enabled: Boolean(expandedGroup),
+  })
+
+  const groupCapsQuery = useQuery({
+    ...baoQueries.capabilities(client, ['identity/group']),
+    placeholderData: keepPreviousData,
+  })
+  const canCreateGroup = hasWriteCap(groupCapsQuery.data?.['identity/group'])
+
+  const showEntityPolicies =
+    entityDetails.some((q) => q.isPending) ||
+    entityDetails.some((q) => (q.data?.policies.length ?? 0) > 0)
+  const showEntityStatus =
+    entityDetails.some((q) => q.isPending) || entityDetails.some((q) => q.data?.disabled)
+  const entityColSpan = 1 + (showEntityPolicies ? 1 : 0) + 1 + (showEntityStatus ? 1 : 0)
+
+  const showGroupType = groups.some((group) => Boolean(group.type))
+  const showGroupAlias = groups.some((group) => Boolean(group.aliasName))
+  const showGroupMembers = groups.some(
+    (group) => group.memberEntityIds.length + group.memberGroupIds.length > 0,
+  )
+  const groupColSpan =
+    1 + (showGroupType ? 1 : 0) + (showGroupAlias ? 1 : 0) + (showGroupMembers ? 1 : 0)
+
+  async function handleCreateGroup(e: React.FormEvent) {
+    e.preventDefault()
+    const name = groupName.trim()
+    if (!name || creatingGroupSubmit) return
+    setCreatingGroupSubmit(true)
+    setGroupError(null)
+    try {
+      await client.createIdentityGroup(name)
+      toast.success(`Created group ${name}`)
+      setCreatingGroup(false)
+      setGroupName('')
+      await queryClient.invalidateQueries({ queryKey: baoQueryKeys.identityGroups() })
+    } catch (err) {
+      setGroupError(errorMessage(err, 'Failed to create group'))
+    } finally {
+      setCreatingGroupSubmit(false)
+    }
+  }
+
+  return (
+    <div className="flex flex-col gap-8">
+      <Section
+        title={
+          <>
+            Entities{' '}
+            {!entitiesQuery.isPending && entitiesQuery.isSuccess ? (
+              <span className="text-fg-subtle">({entities.length})</span>
+            ) : null}
+          </>
+        }
+      >
+        {entitiesQuery.isPending ? (
+          <TableSkeleton />
+        ) : entitiesQuery.isError && isDenied(entitiesQuery.error) ? (
+          <DeniedState
+            title="No permission to list entities"
+            description={
+              <>
+                This token cannot list <span className="font-mono">identity/entity/id</span>.
+              </>
+            }
+          />
+        ) : entitiesQuery.isError ? (
+          <ErrorState
+            message={errorMessage(entitiesQuery.error, 'Failed to load entities')}
+            onRetry={() => void entitiesQuery.refetch()}
+          />
+        ) : entities.length === 0 ? (
+          <EmptyState
+            icon={<User />}
+            title="No entities"
+            description="Identity entities returned by identity/entity will appear here."
+          />
+        ) : (
+          <div className="overflow-x-auto">
+            <TableShell>
+              <Table>
+                <THead>
+                  <Tr>
+                    <Th>Entity</Th>
+                    {showEntityPolicies ? <Th>Policies</Th> : null}
+                    <Th className="w-24">Aliases</Th>
+                    {showEntityStatus ? <Th className="w-28">Status</Th> : null}
+                  </Tr>
+                </THead>
+                <tbody>
+                  {entities.map((entity, i) => {
+                    const detail = entityDetails[i]?.data
+                    const expanded = expandedEntity === entity.id
+                    return (
+                      <Fragment key={entity.id}>
+                        <Tr
+                          interactive
+                          onClick={() => setExpandedEntity(expanded ? null : entity.id)}
+                        >
+                          <Td>
+                            <span className="flex min-w-0 items-center gap-1.5">
+                              {expanded ? (
+                                <ChevronDown className="size-4 shrink-0 text-fg-subtle" />
+                              ) : (
+                                <ChevronRight className="size-4 shrink-0 text-fg-subtle" />
+                              )}
+                              <span className="truncate font-mono">{entity.name}</span>
+                            </span>
+                          </Td>
+                          {showEntityPolicies ? (
+                            <Td className="font-mono text-fg-muted">
+                              {detail ? (
+                                detail.policies.length > 0 ? (
+                                  detail.policies.join(', ')
+                                ) : (
+                                  '—'
+                                )
+                              ) : (
+                                <Skeleton className="h-3.5 w-16" />
+                              )}
+                            </Td>
+                          ) : null}
+                          <Td className="font-mono tabular-nums">{entity.aliases.length}</Td>
+                          {showEntityStatus ? (
+                            <Td>
+                              {detail?.disabled ? (
+                                <Badge variant="danger">disabled</Badge>
+                              ) : detail ? (
+                                <span className="text-fg-subtle">—</span>
+                              ) : (
+                                <Skeleton className="h-3.5 w-10" />
+                              )}
+                            </Td>
+                          ) : null}
+                        </Tr>
+                        {expanded && detail ? (
+                          <Tr key={`${entity.id}-detail`}>
+                            <Td colSpan={entityColSpan} className="py-3">
+                              <div className="flex flex-col gap-2">
+                                <p
+                                  className="truncate font-mono text-xs text-fg-subtle"
+                                  title={detail.id}
+                                >
+                                  {detail.id}
+                                </p>
+                                {detail.aliases.length > 0 ? (
+                                  <ul className="flex flex-col gap-1">
+                                    {detail.aliases.map((alias) => (
+                                      <li
+                                        key={alias.id || alias.name}
+                                        className="truncate font-mono text-sm text-fg-muted"
+                                      >
+                                        {alias.name}
+                                        {alias.mountPath ? (
+                                          <span className="text-fg-subtle">
+                                            {' '}
+                                            · {alias.mountPath}
+                                          </span>
+                                        ) : null}
+                                      </li>
+                                    ))}
+                                  </ul>
+                                ) : (
+                                  <p className="text-sm text-fg-subtle">No aliases.</p>
+                                )}
+                                {Object.keys(detail.metadata).length > 0 ? (
+                                  <p className="truncate text-sm text-fg-muted">
+                                    {Object.entries(detail.metadata)
+                                      .map(([k, v]) => `${k}=${v}`)
+                                      .join(' · ')}
+                                  </p>
+                                ) : null}
+                              </div>
+                            </Td>
+                          </Tr>
+                        ) : null}
+                      </Fragment>
+                    )
+                  })}
+                </tbody>
+              </Table>
+            </TableShell>
+          </div>
+        )}
+      </Section>
+
+      <Section
+        title={
+          <>
+            Groups{' '}
+            {!groupsQuery.isPending && groupsQuery.isSuccess ? (
+              <span className="text-fg-subtle">({groups.length})</span>
+            ) : null}
+          </>
+        }
+        actions={
+          canCreateGroup && !creatingGroup ? (
+            <Button size="sm" onClick={() => setCreatingGroup(true)}>
+              <Plus className="size-3.5" />
+              New group
+            </Button>
+          ) : undefined
+        }
+      >
+        {creatingGroup ? (
+          <form onSubmit={(e) => void handleCreateGroup(e)} className="max-w-md space-y-3">
+            <div className="flex flex-col gap-1.5">
+              <Label htmlFor="new-group-name">Group name</Label>
+              <Input
+                id="new-group-name"
+                value={groupName}
+                onChange={(e) => setGroupName(e.target.value)}
+                placeholder="payments-maintainers"
+                className="font-mono"
+                autoFocus
+              />
+            </div>
+            {groupError ? (
+              <p className="text-sm text-danger" role="alert">
+                {groupError}
+              </p>
+            ) : null}
+            <div className="flex gap-2">
+              <Button type="submit" disabled={!groupName.trim() || creatingGroupSubmit}>
+                {creatingGroupSubmit ? 'Creating…' : 'Create group'}
+              </Button>
+              <Button
+                type="button"
+                variant="ghost"
+                disabled={creatingGroupSubmit}
+                onClick={() => {
+                  setCreatingGroup(false)
+                  setGroupName('')
+                  setGroupError(null)
+                }}
+              >
+                Cancel
+              </Button>
+            </div>
+          </form>
+        ) : groupsQuery.isPending ? (
+          <TableSkeleton rows={3} />
+        ) : groupsQuery.isError && isDenied(groupsQuery.error) ? (
+          <DeniedState
+            title="No permission to list groups"
+            description={
+              <>
+                This token cannot list <span className="font-mono">identity/group/id</span>.
+              </>
+            }
+          />
+        ) : groupsQuery.isError ? (
+          <ErrorState
+            message={errorMessage(groupsQuery.error, 'Failed to load groups')}
+            onRetry={() => void groupsQuery.refetch()}
+          />
+        ) : groups.length === 0 ? (
+          <EmptyState
+            icon={<Users />}
+            title="No groups"
+            description="Groups bundle entities so they share policies."
+          />
+        ) : (
+          <div className="overflow-x-auto">
+            <TableShell>
+              <Table>
+                <THead>
+                  <Tr>
+                    <Th>Group</Th>
+                    {showGroupType ? <Th>Type</Th> : null}
+                    {showGroupAlias ? <Th>Alias</Th> : null}
+                    {showGroupMembers ? <Th>Members</Th> : null}
+                  </Tr>
+                </THead>
+                <tbody>
+                  {groups.map((group) => {
+                    const expanded = expandedGroup === group.id
+                    const members =
+                      group.memberEntityIds.length + group.memberGroupIds.length > 0
+                        ? `${group.memberEntityIds.length} entities · ${group.memberGroupIds.length} groups`
+                        : '—'
+                    return (
+                      <Fragment key={group.id}>
+                        <Tr
+                          interactive
+                          onClick={() => setExpandedGroup(expanded ? null : group.id)}
+                        >
+                          <Td>
+                            <span className="flex min-w-0 items-center gap-1.5">
+                              {expanded ? (
+                                <ChevronDown className="size-4 shrink-0 text-fg-subtle" />
+                              ) : (
+                                <ChevronRight className="size-4 shrink-0 text-fg-subtle" />
+                              )}
+                              <span className="truncate font-mono">{group.name}</span>
+                            </span>
+                          </Td>
+                          {showGroupType ? (
+                            <Td className="text-fg-muted">{group.type || '—'}</Td>
+                          ) : null}
+                          {showGroupAlias ? (
+                            <Td className="font-mono text-fg-muted">{group.aliasName || '—'}</Td>
+                          ) : null}
+                          {showGroupMembers ? <Td className="text-fg-muted">{members}</Td> : null}
+                        </Tr>
+                        {expanded ? (
+                          <Tr key={`${group.id}-detail`}>
+                            <Td colSpan={groupColSpan} className="py-3">
+                              {groupDetailQuery.isPending ? (
+                                <Skeleton className="h-16 w-full" />
+                              ) : groupDetailQuery.isError ? (
+                                <p className="text-sm text-danger">
+                                  {errorMessage(groupDetailQuery.error, 'Failed to load group')}
+                                </p>
+                              ) : groupDetailQuery.data ? (
+                                <PropertyList
+                                  columns={3}
+                                  items={[
+                                    {
+                                      label: 'Policies',
+                                      mono: true,
+                                      value: groupDetailQuery.data.policies.join(', ') || '—',
+                                    },
+                                    {
+                                      label: 'Member entities',
+                                      mono: true,
+                                      value: String(groupDetailQuery.data.memberEntityIds.length),
+                                    },
+                                    {
+                                      label: 'Member groups',
+                                      mono: true,
+                                      value: String(groupDetailQuery.data.memberGroupIds.length),
+                                    },
+                                  ]}
+                                />
+                              ) : null}
+                            </Td>
+                          </Tr>
+                        ) : null}
+                      </Fragment>
+                    )
+                  })}
+                </tbody>
+              </Table>
+            </TableShell>
+          </div>
+        )}
+      </Section>
+    </div>
+  )
+}
+
+/* ------------------------------------------------------------- Auth methods */
+
+function AuthMethodsTab() {
+  const client = useOpenBaoClient()
+  const [filter, setFilter] = useState('')
+  const query = useQuery({
+    ...baoQueries.authMethods(client),
+    placeholderData: keepPreviousData,
+  })
+  const rows = useMemo(() => {
+    const all = query.data ?? []
+    const q = filter.trim().toLowerCase()
+    if (!q) return all
+    return all.filter(
+      (entry) =>
+        entry.path.toLowerCase().includes(q) ||
+        entry.type.toLowerCase().includes(q) ||
+        entry.description.toLowerCase().includes(q),
+    )
+  }, [query.data, filter])
+
+  const allEntries = query.data ?? []
+  const showAuthTtl = allEntries.some((entry) => entry.defaultLeaseTtl > 0)
+  const showAuthDescription = allEntries.some((entry) => Boolean(entry.description))
+
+  return (
+    <div className="flex flex-col gap-3">
+      {allEntries.length >= FILTER_MIN_ROWS ? (
+        <div className="flex justify-end">
+          <FilterInput
+            value={filter}
+            onChange={setFilter}
+            placeholder="Filter auth methods"
+            label="Filter auth methods"
+          />
+        </div>
+      ) : null}
+      {query.isPending ? (
+        <TableSkeleton />
+      ) : query.isError && isDenied(query.error) ? (
+        <DeniedState
+          title="No permission to list auth methods"
+          description={
+            <>
+              This token cannot read <span className="font-mono">sys/auth</span>.
+            </>
+          }
+        />
+      ) : query.isError ? (
+        <ErrorState
+          message={errorMessage(query.error, 'Failed to load auth methods')}
+          onRetry={() => void query.refetch()}
+        />
+      ) : rows.length === 0 ? (
+        <EmptyState
+          icon={filter.trim() ? <SearchX /> : <KeyRound />}
+          title={filter.trim() ? 'No matching auth methods' : 'No auth methods'}
+          description="Auth methods enabled on this server will appear here."
+        />
+      ) : (
+        <ScrollableTable>
+          <Table>
+            <THead>
+              <Tr>
+                <Th>Path</Th>
+                {showAuthTtl ? <Th className="w-40">Default lease TTL</Th> : null}
+                {showAuthDescription ? <Th>Description</Th> : null}
+              </Tr>
+            </THead>
+            <tbody>
+              {rows.map((entry) => (
+                <Tr key={entry.path}>
+                  <Td className="font-mono">
+                    {entry.path}
+                    {entry.type ? <span className="text-fg-muted"> · {entry.type}</span> : null}
+                  </Td>
+                  {showAuthTtl ? (
+                    <Td className="font-mono tabular-nums text-fg-muted">
+                      {entry.defaultLeaseTtl > 0 ? formatDuration(entry.defaultLeaseTtl) : '—'}
+                    </Td>
+                  ) : null}
+                  {showAuthDescription ? (
+                    <Td
+                      className="max-w-xs truncate text-fg-muted"
+                      title={entry.description || undefined}
+                    >
+                      {entry.description || <span className="text-fg-subtle">—</span>}
+                    </Td>
+                  ) : null}
+                </Tr>
+              ))}
+            </tbody>
+          </Table>
+        </ScrollableTable>
+      )}
+    </div>
+  )
+}
+
+/* -------------------------------------------------------------------- Mounts */
 
 function MountsTab() {
   const client = useOpenBaoClient()
-  const mountsQuery = useQuery(baoQueries.mounts(client))
-  const [search, setSearch] = useState('')
-  const [kindFilter, setKindFilter] = useState<'all' | 'secret' | 'auth'>('all')
-
+  const [filter, setFilter] = useState('')
+  const query = useQuery({
+    ...baoQueries.sysMounts(client),
+    placeholderData: keepPreviousData,
+  })
   const rows = useMemo(() => {
-    const secretRows = Object.entries(mountsQuery.data?.secret ?? {}).map(([path, entry]) => ({
-      kind: 'secret' as const,
-      path,
-      entry,
-    }))
-    const authRows = Object.entries(mountsQuery.data?.auth ?? {}).map(([path, entry]) => ({
-      kind: 'auth' as const,
-      path: `auth/${path}`,
-      entry,
-    }))
-    const all = [...secretRows, ...authRows].sort((a, b) => a.path.localeCompare(b.path))
-    const q = search.trim().toLowerCase()
-    return all.filter((item) => {
-      if (kindFilter !== 'all' && item.kind !== kindFilter) return false
-      if (!q) return true
-      return (
-        item.path.toLowerCase().includes(q) ||
-        item.entry.type.toLowerCase().includes(q) ||
-        item.entry.description.toLowerCase().includes(q)
-      )
-    })
-  }, [mountsQuery.data, search, kindFilter])
+    const all = (query.data ?? []).filter((entry) => entry.path !== 'sys/' && entry.path !== 'sys')
+    const q = filter.trim().toLowerCase()
+    if (!q) return all
+    return all.filter(
+      (entry) =>
+        entry.path.toLowerCase().includes(q) ||
+        entry.type.toLowerCase().includes(q) ||
+        entry.description.toLowerCase().includes(q),
+    )
+  }, [query.data, filter])
 
-  const secretCount = Object.keys(mountsQuery.data?.secret ?? {}).length
-  const authCount = Object.keys(mountsQuery.data?.auth ?? {}).length
-
-  return (
-    <Card>
-      <CardHeader className="flex-row flex-wrap items-center justify-between gap-3 space-y-0">
-        <div>
-          <CardTitle className="flex items-center gap-2">
-            <Layers className="size-4 text-accent" />
-            Secret &amp; Auth Mounts
-          </CardTitle>
-          <CardDescription>
-            Discovered via <code className="font-mono">/v1/sys/internal/ui/mounts</code> (
-            {secretCount} secret · {authCount} auth)
-          </CardDescription>
-        </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="flex items-center gap-1 rounded-lg border border-hairline bg-canvas/70 p-0.5">
-            {(['all', 'secret', 'auth'] as const).map((kind) => (
-              <button
-                key={kind}
-                type="button"
-                onClick={() => setKindFilter(kind)}
-                className={cn(
-                  'cursor-pointer rounded-md px-2.5 py-1 text-[11px] font-medium capitalize transition-colors',
-                  kindFilter === kind
-                    ? 'bg-surface-elevated text-fg shadow-xs'
-                    : 'text-fg-muted hover:text-fg',
-                )}
-              >
-                {kind}
-              </button>
-            ))}
-          </div>
-          <div className="relative w-52">
-            <Search className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-fg-subtle" />
-            <Input
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder="Filter mounts…"
-              className="h-8 pl-8 text-xs"
-            />
-          </div>
-        </div>
-      </CardHeader>
-      <CardContent>
-        {mountsQuery.isLoading ? (
-          <div className="space-y-2">
-            <Skeleton className="h-10 rounded-lg" />
-            <Skeleton className="h-10 rounded-lg" />
-            <Skeleton className="h-10 rounded-lg" />
-          </div>
-        ) : mountsQuery.isError ? (
-          <div className="rounded-xl border border-danger/35 bg-danger/10 px-4 py-3 text-xs text-danger">
-            {mountsQuery.error instanceof Error
-              ? mountsQuery.error.message
-              : 'Failed to load mounts'}
-          </div>
-        ) : rows.length === 0 ? (
-          <p className="py-10 text-center text-xs text-fg-subtle">No matching mounts found.</p>
-        ) : (
-          <div className="overflow-x-auto rounded-xl border border-hairline">
-            <table className="w-full border-collapse text-left text-xs">
-              <thead>
-                <tr className="border-b border-hairline bg-surface-elevated/60 text-[11px] text-fg-muted">
-                  <th className="px-4 py-2.5 font-medium">Mount Path</th>
-                  <th className="px-4 py-2.5 font-medium">Category</th>
-                  <th className="px-4 py-2.5 font-medium">Engine Type</th>
-                  <th className="px-4 py-2.5 font-medium">Plugin / Version</th>
-                  <th className="px-4 py-2.5 font-medium">Visibility</th>
-                  <th className="px-4 py-2.5 font-medium">Description</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-hairline bg-canvas/40">
-                {rows.map(({ kind, path, entry }) => {
-                  const visibility = entry.config?.listing_visibility || 'default'
-                  const versionLabel = parseMountVersion(entry)
-                  return (
-                    <tr
-                      key={`${kind}:${path}`}
-                      className="transition-colors hover:bg-surface-hover/40"
-                    >
-                      <td className="px-4 py-3 font-mono font-medium text-fg">{path}</td>
-                      <td className="px-4 py-3">
-                        <Badge variant={kind === 'secret' ? 'default' : 'info'}>
-                          {kind === 'secret' ? 'secret' : 'auth'}
-                        </Badge>
-                      </td>
-                      <td className="px-4 py-3">
-                        <Badge variant="outline" className="font-mono">
-                          {entry.type}
-                        </Badge>
-                      </td>
-                      <td className="px-4 py-3 font-mono text-[11px] text-fg-muted">
-                        {versionLabel}
-                      </td>
-                      <td className="px-4 py-3">
-                        <div className="flex flex-wrap items-center gap-1">
-                          <Badge
-                            variant={visibility === 'unauth' ? 'warning' : 'secondary'}
-                            className="font-mono text-[10px]"
-                          >
-                            {visibility}
-                          </Badge>
-                          {entry.local ? (
-                            <Badge variant="outline" className="text-[10px]">
-                              local
-                            </Badge>
-                          ) : null}
-                          {entry.seal_wrap ? (
-                            <Badge variant="outline" className="text-[10px]">
-                              seal-wrap
-                            </Badge>
-                          ) : null}
-                        </div>
-                      </td>
-                      <td className="max-w-xs truncate px-4 py-3 text-fg-muted">
-                        {entry.description || <span className="text-fg-subtle">—</span>}
-                      </td>
-                    </tr>
-                  )
-                })}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </CardContent>
-    </Card>
+  const allMounts = (query.data ?? []).filter(
+    (entry) => entry.path !== 'sys/' && entry.path !== 'sys',
   )
-}
+  const showMountVersion = allMounts.some((entry) => mountVersionLabel(entry) !== '—')
+  const showMountDescription = allMounts.some((entry) => Boolean(entry.description))
 
-function DetailField({
-  label,
-  value,
-  mono = false,
-}: {
-  label: string
-  value: string
-  mono?: boolean
-}) {
   return (
-    <div className="space-y-1">
-      <div className="text-[11px] font-medium tracking-wide text-fg-subtle uppercase">{label}</div>
-      <div className={cn('truncate text-xs text-fg', mono && 'font-mono')}>{value}</div>
+    <div className="flex flex-col gap-3">
+      {allMounts.length >= FILTER_MIN_ROWS ? (
+        <div className="flex justify-end">
+          <FilterInput
+            value={filter}
+            onChange={setFilter}
+            placeholder="Filter mounts"
+            label="Filter mounts"
+          />
+        </div>
+      ) : null}
+      {query.isPending ? (
+        <TableSkeleton />
+      ) : query.isError && isDenied(query.error) ? (
+        <DeniedState
+          title="No permission to list mounts"
+          description={
+            <>
+              This token cannot read <span className="font-mono">sys/mounts</span>.
+            </>
+          }
+        />
+      ) : query.isError ? (
+        <ErrorState
+          message={errorMessage(query.error, 'Failed to load mounts')}
+          onRetry={() => void query.refetch()}
+        />
+      ) : rows.length === 0 ? (
+        <EmptyState
+          icon={filter.trim() ? <SearchX /> : <Layers />}
+          title={filter.trim() ? 'No matching mounts' : 'No mounts'}
+          description="Mounts enabled on this server will appear here."
+        />
+      ) : (
+        <ScrollableTable>
+          <Table>
+            <THead>
+              <Tr>
+                <Th>Path</Th>
+                <Th>Type</Th>
+                {showMountVersion ? <Th>Version</Th> : null}
+                {showMountDescription ? <Th>Description</Th> : null}
+              </Tr>
+            </THead>
+            <tbody>
+              {rows.map((entry) => (
+                <Tr key={entry.path}>
+                  <Td className="font-mono">{entry.path}</Td>
+                  <Td className="font-mono text-fg-muted">{entry.type}</Td>
+                  {showMountVersion ? (
+                    <Td
+                      className="max-w-48 truncate font-mono text-xs text-fg-muted"
+                      title={mountVersionLabel(entry)}
+                    >
+                      {mountVersionLabel(entry)}
+                    </Td>
+                  ) : null}
+                  {showMountDescription ? (
+                    <Td
+                      className="max-w-xs truncate text-fg-muted"
+                      title={entry.description || undefined}
+                    >
+                      {entry.description || <span className="text-fg-subtle">—</span>}
+                    </Td>
+                  ) : null}
+                </Tr>
+              ))}
+            </tbody>
+          </Table>
+        </ScrollableTable>
+      )}
     </div>
   )
 }

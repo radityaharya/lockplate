@@ -118,6 +118,23 @@ export function useAuthSession(): AuthSession | null {
   return useSyncExternalStore(subscribe, getAuthSession, () => null)
 }
 
+/**
+ * Non-hook client for route loaders (`loader: ({ context }) => ...`).
+ * Same configuration as `useOpenBaoClient`, so query keys and data are shared.
+ */
+export function getOpenBaoClient(queryClient: QueryClient): OpenBaoClient {
+  const session = getAuthSession()
+  return new OpenBaoClient({
+    token: session?.token,
+    namespace: session?.namespace,
+    onUnauthorized: () => {
+      if (getAuthSession()) {
+        clearAuthSession(queryClient)
+      }
+    },
+  })
+}
+
 export function useOpenBaoClient(): OpenBaoClient {
   const session = useAuthSession()
   const queryClient = useQueryClient()

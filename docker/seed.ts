@@ -612,6 +612,29 @@ async function seedPoliciesAndAuth(): Promise<{ developerToken: string }> {
     console.warn('  Note: auth/oidc/ skipped:', err instanceof Error ? err.message : String(err))
   }
 
+  try {
+    await ensureAuthMethod('userpass', 'userpass', 'Username & password authentication')
+    await baoFetch('auth/userpass/users/admin', {
+      method: 'POST',
+      body: {
+        password: 'openbao-admin',
+        token_policies: ['platform-admin'],
+      },
+    })
+    await baoFetch('auth/userpass/users/engineer', {
+      method: 'POST',
+      body: {
+        password: 'openbao-dev',
+        token_policies: ['developer-standard'],
+      },
+    })
+  } catch (err) {
+    console.warn(
+      '  Note: auth/userpass/ skipped:',
+      err instanceof Error ? err.message : String(err),
+    )
+  }
+
   const policies: Record<string, string> = {
     'platform-admin': `
 # Full platform administrator access
@@ -750,6 +773,8 @@ async function main(): Promise<void> {
   console.log(`  OpenBao API:         ${BAO_ADDR}`)
   console.log(`  Admin Root Token:    ${BAO_TOKEN}`)
   console.log(`  Developer Token:     ${developerToken}`)
+  console.log(`  Userpass Admin:      admin / openbao-admin`)
+  console.log(`  Userpass Engineer:   engineer / openbao-dev`)
   console.log('')
 }
 

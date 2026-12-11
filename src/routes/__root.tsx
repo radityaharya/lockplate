@@ -6,7 +6,6 @@ import {
   Outlet,
   type ErrorComponentProps,
 } from '@tanstack/react-router'
-import { AlertTriangle, RefreshCw, ShieldAlert } from 'lucide-react'
 import { Toaster } from 'sonner'
 import { ThemeProvider, useTheme } from '@/components/theme-provider'
 import { TooltipProvider } from '@/components/ui/tooltip'
@@ -29,6 +28,7 @@ const DevtoolsLazy = import.meta.env.DEV
         default: function AppDevtools() {
           return (
             <TanStackDevtools
+              config={{ hideUntilHover: true }}
               plugins={[
                 {
                   name: 'TanStack Query',
@@ -52,10 +52,25 @@ function RootToaster() {
     <Toaster
       theme={theme}
       position="bottom-right"
-      richColors
-      closeButton
+      gap={8}
+      offset={16}
+      mobileOffset={12}
       toastOptions={{
-        className: 'border border-hairline bg-surface-elevated text-fg',
+        unstyled: true,
+        classNames: {
+          toast:
+            'flex w-(--width) items-start gap-2.5 rounded-lg border border-hairline-strong bg-surface-elevated px-3.5 py-3 text-sm text-fg shadow-float',
+          title: 'text-sm font-medium text-fg',
+          description: 'mt-0.5 text-xs text-fg-muted',
+          icon: 'mt-0.5 size-4 shrink-0 [&_svg]:size-4',
+          success: '[&_[data-icon]]:text-success',
+          error: '[&_[data-icon]]:text-danger',
+          warning: '[&_[data-icon]]:text-warning',
+          info: '[&_[data-icon]]:text-info',
+          actionButton:
+            'ml-auto h-7 shrink-0 rounded-md border border-hairline-strong px-2.5 text-xs font-medium text-fg hover:bg-surface-hover',
+          cancelButton: 'h-7 shrink-0 rounded-md px-2.5 text-xs text-fg-muted hover:text-fg',
+        },
       }}
     />
   )
@@ -64,22 +79,18 @@ function RootToaster() {
 function RootErrorComponent({ error, reset }: ErrorComponentProps) {
   const message = error instanceof Error ? error.message : String(error)
   return (
-    <div className="flex min-h-screen items-center justify-center bg-canvas p-6 text-fg">
-      <div className="w-full max-w-md rounded-2xl border border-danger/30 bg-surface p-6 shadow-2xl">
-        <div className="mb-3 flex items-center gap-2.5 text-danger">
-          <AlertTriangle className="size-5" />
-          <h1 className="text-base font-semibold">Application Error</h1>
-        </div>
-        <p className="mb-4 rounded-lg border border-hairline bg-canvas/70 p-3 font-mono text-xs text-fg-muted break-words">
+    <div className="flex min-h-svh items-start justify-center bg-canvas px-4 pt-40 pb-16 text-fg sm:pt-52">
+      <div className="flex w-full max-w-90 flex-col">
+        <h1 className="text-xl font-medium text-fg">Something went wrong</h1>
+        <p className="mt-2 font-mono text-xs break-words text-fg-muted">
           {message || 'An unexpected error occurred.'}
         </p>
-        <div className="flex items-center justify-end gap-2">
-          <Button variant="outline" onClick={reset}>
-            <RefreshCw className="size-3.5" />
+        <div className="mt-6 flex items-center gap-2">
+          <Button variant="secondary" onClick={reset}>
             Retry
           </Button>
           <Link to="/" className={buttonVariants()}>
-            Go Home
+            Go home
           </Link>
         </div>
       </div>
@@ -89,18 +100,13 @@ function RootErrorComponent({ error, reset }: ErrorComponentProps) {
 
 function NotFoundComponent() {
   return (
-    <div className="flex min-h-screen items-center justify-center bg-canvas p-6 text-fg">
-      <div className="w-full max-w-md rounded-2xl border border-hairline bg-surface p-6 text-center shadow-xl">
-        <div className="mx-auto mb-3 flex size-11 items-center justify-center rounded-xl border border-hairline bg-surface-elevated text-fg-muted">
-          <ShieldAlert className="size-5" />
-        </div>
-        <h1 className="text-base font-semibold">Route Not Found</h1>
-        <p className="mt-1 text-xs text-fg-muted">
-          The requested path does not exist in OpenBao Studio.
-        </p>
-        <div className="mt-5 flex justify-center">
+    <div className="flex min-h-svh items-start justify-center bg-canvas px-4 pt-40 pb-16 text-fg sm:pt-52">
+      <div className="flex w-full max-w-90 flex-col">
+        <h1 className="text-xl font-medium text-fg">Page not found</h1>
+        <p className="mt-2 text-sm text-fg-muted">The page at this address doesn't exist.</p>
+        <div className="mt-6">
           <Link to="/" className={buttonVariants()}>
-            Return to Control Plane
+            Go home
           </Link>
         </div>
       </div>

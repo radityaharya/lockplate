@@ -2,10 +2,10 @@ import { useMemo, useState } from 'react'
 import { useForm } from '@tanstack/react-form'
 import { useDebouncedValue } from '@tanstack/react-pacer'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { Link } from '@tanstack/react-router'
 import {
-  AlertTriangle,
+  ArrowRight,
   ArrowUp,
-  Braces,
   Check,
   ChevronRight,
   Copy,
@@ -15,16 +15,26 @@ import {
   FolderTree,
   History,
   KeyRound,
+  MoreHorizontal,
   Plus,
   RefreshCw,
-  RotateCcw,
-  Save,
   Search,
-  Table2,
   Trash2,
 } from 'lucide-react'
 import { toast } from 'sonner'
 import { z } from 'zod'
+import {
+  PageHeader,
+  PageWide,
+  PropertyList,
+  RowActions,
+  Table,
+  TableShell,
+  Td,
+  Th,
+  THead,
+  Tr,
+} from '@/components/layout/page'
 import {
   AlertDialog,
   AlertDialogClose,
@@ -35,7 +45,7 @@ import {
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog'
 import { Badge } from '@/components/ui/badge'
-import { Button } from '@/components/ui/button'
+import { Button, buttonVariants } from '@/components/ui/button'
 import {
   Dialog,
   DialogContent,
@@ -44,16 +54,18 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog'
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
-import { ScrollArea } from '@/components/ui/scroll-area'
 import { Skeleton } from '@/components/ui/skeleton'
-import { Switch } from '@/components/ui/switch'
-import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Textarea } from '@/components/ui/textarea'
 import { useOpenBaoClient } from '@/features/auth/auth-store'
-import { EnvExportMenu } from '@/features/env-io/env-export-menu'
-import { VersionsDrawer } from '@/features/versions/versions-drawer'
 import { OpenBaoError } from '@/lib/openbao/client'
 import { baoQueries, baoQueryKeys } from '@/lib/openbao/queries'
 import {
@@ -82,11 +94,10 @@ interface SecretEditorDraft {
   syncKey: string
   baseVersion: number
   rows: EditableKvRow[]
-  rawJson: string
   dirty: boolean
 }
 
-type EditorMode = 'table' | 'json'
+const MASK = '•'.repeat(12)
 
 const newSecretSchema = z.object({
   path: z
@@ -125,46 +136,15 @@ function rowsToRecord(rows: EditableKvRow[]): {
   for (const row of rows) {
     const trimmedKey = row.key.trim()
     if (!trimmedKey) {
-      return { record: {}, error: 'All secret rows must have a non-empty key name.' }
+      return { record: {}, error: 'All rows must have a key name.' }
     }
     if (seen.has(trimmedKey)) {
-      return { record: {}, error: `Duplicate key "${trimmedKey}" detected.` }
+      return { record: {}, error: `Duplicate key "${trimmedKey}".` }
     }
     seen.add(trimmedKey)
     record[trimmedKey] = row.value
   }
   return { record, error: null }
-}
-
-function parseRawJsonRecord(raw: string): {
-  record: Record<string, string> | null
-  error: string | null
-} {
-  try {
-    const parsed: unknown = JSON.parse(raw)
-    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
-      return { record: null, error: 'JSON root must be an object of key/value pairs.' }
-    }
-    const record: Record<string, string> = {}
-    for (const [key, val] of Object.entries(parsed as Record<string, unknown>)) {
-      if (!key.trim()) {
-        return { record: null, error: 'JSON contains an empty key name.' }
-      }
-      if (val === null || val === undefined) {
-        record[key] = ''
-      } else if (typeof val === 'string') {
-        record[key] = val
-      } else {
-        record[key] = JSON.stringify(val)
-      }
-    }
-    return { record, error: null }
-  } catch (err) {
-    return {
-      record: null,
-      error: err instanceof Error ? err.message : 'Invalid JSON syntax',
-    }
-  }
 }
 
 function joinKvPath(base: string, segment: string): string {
@@ -198,19 +178,22 @@ export function KvBrowserView({ mount, path, selectedSecret, onNavigate }: KvBro
 
   const [treeSearch, setTreeSearch] = useState('')
   const [debouncedTreeSearch] = useDebouncedValue(treeSearch, { wait: 150 })
-  const [editorMode, setEditorMode] = useState<EditorMode>('table')
+  const [editing, setEditing] = useState(false)
   const [draft, setDraft] = useState<SecretEditorDraft | null>(null)
   const [globalRevealed, setGlobalRevealed] = useState(false)
   const [revealedOverrides, setRevealedOverrides] = useState<Record<string, boolean>>({})
-  const [rawJsonUnlockedForPath, setRawJsonUnlockedForPath] = useState<string | null>(null)
   const [copiedRowId, setCopiedRowId] = useState<string | null>(null)
   const [casConflict, setCasConflict] = useState<string | null>(null)
   const [versionsOpen, setVersionsOpen] = useState(false)
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false)
+  const [destroyTarget, setDestroyTarget] = useState<number | null>(null)
   const [createDialogOpen, setCreateDialogOpen] = useState(false)
   const [newRows, setNewRows] = useState<EditableKvRow[]>([{ id: 'new-0', key: '', value: '' }])
 
-  const listQuery = useQuery(baoQueries.kvList(client, cleanMount, cleanPath))
+  const listQuery = useQuery({
+    ...baoQueries.kvList(client, cleanMount, cleanPath),
+    placeholderData: (prev) => prev,
+  })
 
   const entries = useMemo(() => listQuery.data ?? [], [listQuery.data])
 
@@ -225,6 +208,19 @@ export function KvBrowserView({ mount, path, selectedSecret, onNavigate }: KvBro
     return cleanSelected
   })()
 
+  // Reset per-secret UI state during render when the selected secret changes
+  // (React's documented pattern for deriving state from changed inputs).
+  const [prevSecretPath, setPrevSecretPath] = useState(resolvedSecretPath)
+  if (prevSecretPath !== resolvedSecretPath) {
+    setPrevSecretPath(resolvedSecretPath)
+    setEditing(false)
+    setDraft(null)
+    setCasConflict(null)
+    setGlobalRevealed(false)
+    setRevealedOverrides({})
+    setVersionsOpen(false)
+  }
+
   const secretQuery = useQuery({
     ...baoQueries.kvSecret(client, cleanMount, resolvedSecretPath),
     enabled: Boolean(cleanMount && resolvedSecretPath),
@@ -237,7 +233,6 @@ export function KvBrowserView({ mount, path, selectedSecret, onNavigate }: KvBro
 
   const serverSecretMap = useMemo(() => normalizeKvData(secretQuery.data?.data), [secretQuery.data])
   const serverRows = useMemo(() => recordToRows(serverSecretMap), [serverSecretMap])
-  const serverJson = useMemo(() => JSON.stringify(serverSecretMap, null, 2), [serverSecretMap])
 
   const loadedSecretVersion =
     secretQuery.data?.metadata.version ?? metadataQuery.data?.current_version ?? 0
@@ -245,12 +240,8 @@ export function KvBrowserView({ mount, path, selectedSecret, onNavigate }: KvBro
   const syncKey = `${cleanMount}:${resolvedSecretPath}:${secretQuery.dataUpdatedAt}`
   const activeDraft = draft && draft.syncKey === syncKey ? draft : null
   const currentVersion = activeDraft ? activeDraft.baseVersion : loadedSecretVersion
-  const rows = activeDraft ? activeDraft.rows : serverRows
-  const rawJson = activeDraft ? activeDraft.rawJson : serverJson
-  const dirty = activeDraft ? activeDraft.dirty : false
-  const rawJsonUnlocked = Boolean(
-    resolvedSecretPath && rawJsonUnlockedForPath === resolvedSecretPath,
-  )
+  const rows = editing && activeDraft ? activeDraft.rows : serverRows
+  const dirty = editing && activeDraft ? activeDraft.dirty : false
 
   function updateDraft(updater: (base: SecretEditorDraft) => SecretEditorDraft) {
     setDraft((prev) => {
@@ -261,7 +252,6 @@ export function KvBrowserView({ mount, path, selectedSecret, onNavigate }: KvBro
               syncKey,
               baseVersion: loadedSecretVersion,
               rows: serverRows,
-              rawJson: serverJson,
               dirty: false,
             }
       return updater(base)
@@ -297,50 +287,19 @@ export function KvBrowserView({ mount, path, selectedSecret, onNavigate }: KvBro
       }))
     : []
 
-  const jsonValidation = useMemo(() => parseRawJsonRecord(rawJson), [rawJson])
   const tableValidation = useMemo(() => rowsToRecord(rows), [rows])
 
-  const activeSecretsForExport = useMemo(() => {
+  const activeRecord = useMemo(() => {
     if (!dirty) return serverSecretMap
-    if (editorMode === 'json' && jsonValidation.record) return jsonValidation.record
-    if (editorMode === 'table' && !tableValidation.error) return tableValidation.record
-    return serverSecretMap
-  }, [dirty, serverSecretMap, editorMode, jsonValidation, tableValidation])
+    return tableValidation.error ? serverSecretMap : tableValidation.record
+  }, [dirty, serverSecretMap, tableValidation])
 
   function handleSelectSecret(fullPath: string) {
-    setCasConflict(null)
-    setRevealedOverrides({})
-    setRawJsonUnlockedForPath(null)
     onNavigate({ path: cleanPath, secret: fullPath })
   }
 
   function handleNavigateFolder(nextPath: string) {
-    setCasConflict(null)
     onNavigate({ path: nextPath })
-  }
-
-  function handleSwitchMode(nextMode: string) {
-    if (nextMode !== 'table' && nextMode !== 'json') return
-    if (nextMode === editorMode) return
-
-    if (nextMode === 'json') {
-      const { record, error } = rowsToRecord(rows)
-      if (error) {
-        toast.error(error)
-        return
-      }
-      const formatted = JSON.stringify(record, null, 2)
-      updateDraft((base) => ({ ...base, rawJson: formatted }))
-      setEditorMode('json')
-    } else {
-      const { record, error } = parseRawJsonRecord(rawJson)
-      if (!record || error) {
-        toast.error(`Fix JSON before switching to table mode: ${error ?? 'Invalid JSON'}`)
-        return
-      }
-      updateDraft((base) => ({ ...base, rows: recordToRows(record) }))
-      setEditorMode('table')
-    }
   }
 
   function handleAddRow() {
@@ -369,19 +328,15 @@ export function KvBrowserView({ mount, path, selectedSecret, onNavigate }: KvBro
     }))
   }
 
+  function startEditing() {
+    updateDraft((base) => ({ ...base }))
+    setEditing(true)
+  }
+
   function handleDiscardChanges() {
     setDraft(null)
     setCasConflict(null)
-  }
-
-  function handleFormatJson() {
-    const { record, error } = parseRawJsonRecord(rawJson)
-    if (!record || error) {
-      toast.error(error ?? 'Invalid JSON')
-      return
-    }
-    const formatted = JSON.stringify(record, null, 2)
-    updateDraft((base) => ({ ...base, rawJson: formatted }))
+    setEditing(false)
   }
 
   async function handleCopyRowValue(row: EditableKvRow) {
@@ -395,49 +350,52 @@ export function KvBrowserView({ mount, path, selectedSecret, onNavigate }: KvBro
     window.setTimeout(() => setCopiedRowId(null), 1500)
   }
 
+  async function handleCopyJson() {
+    const ok = await copyToClipboard(JSON.stringify(activeRecord, null, 2))
+    if (!ok) {
+      toast.error('Failed to copy JSON')
+      return
+    }
+    toast.success('Copied JSON')
+  }
+
+  function invalidateSecret() {
+    return Promise.all([
+      queryClient.invalidateQueries({
+        queryKey: [...baoQueryKeys.all, 'kv', 'secret', cleanMount, resolvedSecretPath],
+      }),
+      queryClient.invalidateQueries({
+        queryKey: baoQueryKeys.kvMetadata(cleanMount, resolvedSecretPath),
+      }),
+      queryClient.invalidateQueries({
+        queryKey: baoQueryKeys.kvList(cleanMount, cleanPath),
+      }),
+    ])
+  }
+
   const saveMutation = useMutation({
     mutationFn: async () => {
       if (!resolvedSecretPath) throw new Error('No secret selected')
-      let payload: Record<string, string>
-      if (editorMode === 'json') {
-        const parsed = parseRawJsonRecord(rawJson)
-        if (!parsed.record || parsed.error) {
-          throw new Error(parsed.error ?? 'Invalid JSON')
-        }
-        payload = parsed.record
-      } else {
-        const built = rowsToRecord(rows)
-        if (built.error) throw new Error(built.error)
-        payload = built.record
-      }
-
+      const built = rowsToRecord(rows)
+      if (built.error) throw new Error(built.error)
       return client.writeKvSecret({
         mount: cleanMount,
         path: resolvedSecretPath,
-        data: payload,
+        data: built.record,
         cas: currentVersion,
       })
     },
     onSuccess: async (written) => {
       setDraft(null)
       setCasConflict(null)
-      await Promise.all([
-        queryClient.invalidateQueries({
-          queryKey: [...baoQueryKeys.all, 'kv', 'secret', cleanMount, resolvedSecretPath],
-        }),
-        queryClient.invalidateQueries({
-          queryKey: baoQueryKeys.kvMetadata(cleanMount, resolvedSecretPath),
-        }),
-        queryClient.invalidateQueries({
-          queryKey: baoQueryKeys.kvList(cleanMount, cleanPath),
-        }),
-      ])
+      setEditing(false)
+      await invalidateSecret()
       toast.success(`Saved ${resolvedSecretPath} (v${written.version})`)
     },
     onError: (err) => {
       if (err instanceof OpenBaoError && err.isCasConflict) {
         setCasConflict(
-          `CAS conflict at v${currentVersion}: this secret was modified elsewhere. Reload latest before re-applying changes.`,
+          `This secret changed since v${currentVersion}. Reload the latest version before saving again.`,
         )
         toast.error('CAS conflict detected')
         return
@@ -455,14 +413,11 @@ export function KvBrowserView({ mount, path, selectedSecret, onNavigate }: KvBro
     onSuccess: async (deletedPath) => {
       setDeleteDialogOpen(false)
       setDraft(null)
+      setEditing(false)
       const parentDir = parentKvPath(deletedPath)
       await Promise.all([
-        queryClient.invalidateQueries({
-          queryKey: baoQueryKeys.kvList(cleanMount, cleanPath),
-        }),
-        queryClient.invalidateQueries({
-          queryKey: baoQueryKeys.kvList(cleanMount, parentDir),
-        }),
+        queryClient.invalidateQueries({ queryKey: baoQueryKeys.kvList(cleanMount, cleanPath) }),
+        queryClient.invalidateQueries({ queryKey: baoQueryKeys.kvList(cleanMount, parentDir) }),
         queryClient.invalidateQueries({
           queryKey: baoQueryKeys.kvMetadata(cleanMount, deletedPath),
         }),
@@ -470,11 +425,76 @@ export function KvBrowserView({ mount, path, selectedSecret, onNavigate }: KvBro
           queryKey: [...baoQueryKeys.all, 'kv', 'secret', cleanMount, deletedPath],
         }),
       ])
-      toast.success(`Deleted ${cleanMount}/${deletedPath} and all version metadata`)
+      toast.success(`Deleted ${cleanMount}/${deletedPath}`)
       onNavigate({ path: cleanPath })
     },
     onError: (err) => {
-      toast.error(err instanceof Error ? err.message : 'Failed to delete secret metadata')
+      toast.error(err instanceof Error ? err.message : 'Failed to delete secret')
+    },
+  })
+
+  const restoreMutation = useMutation({
+    mutationFn: async (version: number) => {
+      const historical = await queryClient.fetchQuery(
+        baoQueries.kvSecret(client, cleanMount, resolvedSecretPath, version),
+      )
+      const created = await client.writeKvSecret({
+        mount: cleanMount,
+        path: resolvedSecretPath,
+        data: normalizeKvData(historical.data),
+        cas: currentVersion,
+      })
+      return { fromVersion: version, newVersion: created.version }
+    },
+    onSuccess: async ({ fromVersion, newVersion }) => {
+      await invalidateSecret()
+      toast.success(`Restored v${fromVersion} as v${newVersion}`)
+    },
+    onError: (err) => {
+      toast.error(err instanceof Error ? err.message : 'Failed to restore version')
+    },
+  })
+
+  const deleteVersionMutation = useMutation({
+    mutationFn: async (version: number) => {
+      await client.deleteKvVersions(cleanMount, resolvedSecretPath, [version])
+      return version
+    },
+    onSuccess: async (version) => {
+      await invalidateSecret()
+      toast.success(`Deleted v${version}`)
+    },
+    onError: (err) => {
+      toast.error(err instanceof Error ? err.message : 'Failed to delete version')
+    },
+  })
+
+  const undeleteVersionMutation = useMutation({
+    mutationFn: async (version: number) => {
+      await client.undeleteKvVersions(cleanMount, resolvedSecretPath, [version])
+      return version
+    },
+    onSuccess: async (version) => {
+      await invalidateSecret()
+      toast.success(`Restored v${version}`)
+    },
+    onError: (err) => {
+      toast.error(err instanceof Error ? err.message : 'Failed to restore version')
+    },
+  })
+
+  const destroyVersionMutation = useMutation({
+    mutationFn: async (version: number) => {
+      await client.destroyKvVersions(cleanMount, resolvedSecretPath, [version])
+      return version
+    },
+    onSuccess: async (version) => {
+      setDestroyTarget(null)
+      await invalidateSecret()
+      toast.success(`Destroyed v${version}`)
+    },
+    onError: (err) => {
+      toast.error(err instanceof Error ? err.message : 'Failed to destroy version')
     },
   })
 
@@ -517,7 +537,7 @@ export function KvBrowserView({ mount, path, selectedSecret, onNavigate }: KvBro
         onNavigate({ path: parentDir, secret: cleanNewPath })
       } catch (err) {
         if (err instanceof OpenBaoError && err.isCasConflict) {
-          toast.error(`Secret "${cleanNewPath}" already exists (CAS 0 rejected)`)
+          toast.error(`Secret "${cleanNewPath}" already exists`)
           return
         }
         toast.error(err instanceof Error ? err.message : 'Failed to create secret')
@@ -536,140 +556,163 @@ export function KvBrowserView({ mount, path, selectedSecret, onNavigate }: KvBro
     if (!resolvedSecretPath) return
     setCasConflict(null)
     setDraft(null)
+    setEditing(false)
     await Promise.all([secretQuery.refetch(), metadataQuery.refetch()])
-    toast.success('Reloaded latest secret version')
   }
 
   const secretLeafName = resolvedSecretPath.split('/').pop() || resolvedSecretPath
-  const secretParentName = parentKvPath(resolvedSecretPath) || cleanMount
-  const validationError = editorMode === 'json' ? jsonValidation.error : tableValidation.error
+  const secretSegments = resolvedSecretPath.split('/').filter(Boolean)
+  const isAppEnvPath = secretSegments.length === 2
+  const validationError = editing ? tableValidation.error : null
+
+  const versions = useMemo(() => {
+    const raw = metadataQuery.data?.versions ?? {}
+    return Object.entries(raw)
+      .map(([verKey, info]) => {
+        const version = Number(verKey)
+        const deleted = Boolean(info.deletion_time) && !info.destroyed
+        return {
+          version,
+          createdTime: info.created_time ?? null,
+          deleted,
+          destroyed: Boolean(info.destroyed),
+        }
+      })
+      .filter((v) => Number.isFinite(v.version))
+      .sort((a, b) => b.version - a.version)
+  }, [metadataQuery.data])
+
+  const meta = metadataQuery.data
 
   return (
-    <div className="flex h-full min-h-0 flex-1 flex-col overflow-hidden">
-      {/* Top Breadcrumb & Action Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-hairline bg-surface/75 px-5 py-3">
-        <div className="flex min-w-0 flex-wrap items-center gap-1 text-xs">
-          <button
-            type="button"
-            onClick={() => handleNavigateFolder('')}
-            className={cn(
-              'inline-flex cursor-pointer items-center gap-1.5 rounded-md px-2 py-1 font-mono font-semibold transition-colors',
-              !cleanPath
-                ? 'bg-accent-soft text-accent'
-                : 'text-fg-muted hover:bg-surface-elevated hover:text-fg',
-            )}
-          >
-            <FolderTree className="size-3.5" />
-            {cleanMount}/
-          </button>
+    <PageWide>
+      <PageHeader
+        title="Browse"
+        actions={
+          <>
+            <Button
+              variant="secondary"
+              size="sm"
+              className="hidden sm:inline-flex"
+              onClick={() => void listQuery.refetch()}
+              disabled={listQuery.isFetching}
+            >
+              <RefreshCw className={cn('size-3.5', listQuery.isFetching && 'animate-spin')} />
+              Refresh
+            </Button>
+            <Button size="sm" onClick={openCreateSecretDialog}>
+              <Plus className="size-3.5" />
+              New secret
+            </Button>
+          </>
+        }
+      />
 
-          {breadcrumbs.map((crumb, idx) => {
-            const isLast = idx === breadcrumbs.length - 1
-            return (
-              <div key={crumb.path} className="flex items-center gap-1">
-                <ChevronRight className="size-3.5 text-fg-subtle" />
-                <button
-                  type="button"
-                  onClick={() => handleNavigateFolder(crumb.path)}
-                  className={cn(
-                    'cursor-pointer rounded-md px-2 py-1 font-mono transition-colors',
-                    isLast
-                      ? 'bg-surface-elevated font-semibold text-fg'
-                      : 'text-fg-muted hover:bg-surface-elevated hover:text-fg',
-                  )}
-                >
-                  {crumb.label}
-                </button>
-              </div>
-            )
-          })}
-        </div>
+      <nav aria-label="Path" className="mt-5 flex flex-wrap items-center gap-1 font-mono text-sm">
+        <button
+          type="button"
+          onClick={() => handleNavigateFolder('')}
+          className={cn(
+            'cursor-pointer rounded-sm px-0 py-0.5 outline-none focus-visible:ring-2 focus-visible:ring-accent/40',
+            cleanPath ? 'text-fg-muted hover:text-fg' : 'font-medium text-fg',
+          )}
+        >
+          {cleanMount}
+        </button>
+        {breadcrumbs.map((crumb, idx) => {
+          const isLast = idx === breadcrumbs.length - 1
+          return (
+            <span key={crumb.path} className="flex items-center gap-1">
+              <ChevronRight className="size-3.5 text-fg-subtle" aria-hidden />
+              <button
+                type="button"
+                onClick={() => handleNavigateFolder(crumb.path)}
+                className={cn(
+                  'cursor-pointer rounded-sm px-1 py-0.5 outline-none focus-visible:ring-2 focus-visible:ring-accent/40',
+                  isLast ? 'font-medium text-fg' : 'text-fg-muted hover:text-fg',
+                )}
+              >
+                {crumb.label}
+              </button>
+            </span>
+          )
+        })}
+        {resolvedSecretPath && secretLeafName && resolvedSecretPath !== cleanPath ? (
+          <span className="flex items-center gap-1">
+            <ChevronRight className="size-3.5 text-fg-subtle" aria-hidden />
+            <span className="px-1 py-0.5 font-medium text-fg">{secretLeafName}</span>
+          </span>
+        ) : null}
+      </nav>
 
-        <div className="flex items-center gap-2">
-          <Button
-            size="sm"
-            variant="ghost"
-            onClick={() => void listQuery.refetch()}
-            disabled={listQuery.isFetching}
-            title="Refresh directory listing"
-          >
-            <RefreshCw className={cn('size-3.5', listQuery.isFetching && 'animate-spin')} />
-            Refresh
-          </Button>
-          <Button size="sm" onClick={openCreateSecretDialog}>
-            <Plus className="size-3.5" />
-            New Secret
-          </Button>
-        </div>
-      </div>
-
-      {/* Main Split Pane */}
-      <div className="grid min-h-0 flex-1 grid-cols-1 lg:grid-cols-[310px_1fr]">
-        {/* Left Pane: Folder & Secret Tree */}
-        <aside className="flex min-h-0 flex-col border-b border-hairline bg-surface/40 lg:border-r lg:border-b-0">
-          <div className="border-b border-hairline p-3">
-            <div className="relative">
-              <Search className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-fg-subtle" />
-              <Input
-                value={treeSearch}
-                onChange={(e) => setTreeSearch(e.target.value)}
-                placeholder="Filter folders & secrets…"
-                className="h-8 pl-8 font-mono text-xs"
-              />
-            </div>
+      <div className="mt-4 grid items-start gap-6 lg:grid-cols-[320px_minmax(0,1fr)]">
+        {/* Tree */}
+        <aside className="min-w-0">
+          <div className="relative mb-3">
+            <Search className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-fg-subtle" />
+            <Input
+              value={treeSearch}
+              onChange={(e) => setTreeSearch(e.target.value)}
+              placeholder="Filter"
+              aria-label="Filter folders and secrets"
+              className="pl-8"
+            />
           </div>
 
-          <ScrollArea className="min-h-0 flex-1">
-            <div className="space-y-0.5 p-2">
+          <div className="overflow-hidden rounded-lg border border-hairline bg-row">
+            <div className="max-h-[560px] overflow-y-auto">
               {cleanPath ? (
                 <button
                   type="button"
                   onClick={() => handleNavigateFolder(parentKvPath(cleanPath))}
-                  className="flex w-full cursor-pointer items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-xs text-fg-muted transition-colors hover:bg-surface-elevated hover:text-fg"
+                  className="flex h-9 w-full cursor-pointer items-center gap-2.5 px-3 text-left text-sm text-fg-muted outline-none hover:bg-row-hover hover:text-fg focus-visible:ring-2 focus-visible:ring-accent/40"
                 >
-                  <ArrowUp className="size-3.5 text-fg-subtle" />
+                  <ArrowUp className="size-4 shrink-0 text-fg-subtle" aria-hidden />
                   <span className="font-mono">..</span>
                 </button>
               ) : null}
 
-              {listQuery.isLoading ? (
-                <div className="space-y-1.5 p-1">
-                  <Skeleton className="h-8 w-full rounded-lg" />
-                  <Skeleton className="h-8 w-full rounded-lg" />
-                  <Skeleton className="h-8 w-full rounded-lg" />
+              {listQuery.isPending ? (
+                <div aria-hidden>
+                  {[0, 1, 2, 3].map((i) => (
+                    <div key={i} className="flex h-9 items-center px-3">
+                      <Skeleton className="h-4 w-2/3" />
+                    </div>
+                  ))}
                 </div>
               ) : listQuery.isError ? (
-                <div className="rounded-lg border border-danger/35 bg-danger/10 p-3 text-xs text-danger">
-                  {listQuery.error instanceof Error
-                    ? listQuery.error.message
-                    : 'Unable to list KV path'}
+                <div className="px-3 py-4">
+                  <p className="text-sm text-danger">
+                    {listQuery.error instanceof Error
+                      ? listQuery.error.message
+                      : 'Unable to list this path.'}
+                  </p>
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    className="mt-3"
+                    onClick={() => void listQuery.refetch()}
+                  >
+                    Retry
+                  </Button>
                 </div>
               ) : folders.length === 0 && leaves.length === 0 ? (
-                <div className="px-3 py-8 text-center text-xs text-fg-subtle">
-                  {entries.length === 0
-                    ? 'Empty path. Create a new secret here.'
-                    : 'No items match your filter.'}
-                </div>
+                <p className="px-3 py-8 text-sm text-fg-muted">
+                  {entries.length === 0 ? 'This folder is empty.' : 'No items match the filter.'}
+                </p>
               ) : (
                 <>
-                  {folders.map((folder) => {
-                    const nextPath = joinKvPath(cleanPath, folder)
-                    return (
-                      <button
-                        key={`dir-${folder}`}
-                        type="button"
-                        onClick={() => handleNavigateFolder(nextPath)}
-                        className="group flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-medium text-fg-muted transition-colors hover:bg-surface-elevated hover:text-fg"
-                      >
-                        <span className="flex min-w-0 items-center gap-2.5">
-                          <Folder className="size-3.5 shrink-0 text-info" />
-                          <span className="truncate font-mono">{folder}/</span>
-                        </span>
-                        <ChevronRight className="size-3.5 shrink-0 text-fg-subtle opacity-0 transition-opacity group-hover:opacity-100" />
-                      </button>
-                    )
-                  })}
-
+                  {folders.map((folder) => (
+                    <button
+                      key={`dir-${folder}`}
+                      type="button"
+                      onClick={() => handleNavigateFolder(joinKvPath(cleanPath, folder))}
+                      className="flex h-9 w-full cursor-pointer items-center gap-2.5 px-3 text-left text-sm text-fg-muted outline-none hover:bg-row-hover hover:text-fg focus-visible:ring-2 focus-visible:ring-accent/40"
+                    >
+                      <Folder className="size-4 shrink-0 text-fg-subtle" aria-hidden />
+                      <span className="truncate font-mono">{folder}/</span>
+                    </button>
+                  ))}
                   {leaves.map((leaf) => {
                     const fullPath = joinKvPath(cleanPath, leaf)
                     const isActive = resolvedSecretPath === fullPath || selectedSecret === leaf
@@ -678,275 +721,328 @@ export function KvBrowserView({ mount, path, selectedSecret, onNavigate }: KvBro
                         key={`leaf-${leaf}`}
                         type="button"
                         onClick={() => handleSelectSecret(fullPath)}
+                        aria-current={isActive ? 'true' : undefined}
                         className={cn(
-                          'flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-medium transition-colors',
+                          'flex h-9 w-full cursor-pointer items-center gap-2.5 px-3 text-left text-sm outline-none focus-visible:ring-2 focus-visible:ring-accent/40',
                           isActive
-                            ? 'bg-accent-soft text-accent'
-                            : 'text-fg hover:bg-surface-elevated',
+                            ? 'bg-surface-hover font-medium text-fg'
+                            : 'text-fg-muted hover:bg-row-hover hover:text-fg',
                         )}
                       >
-                        <span className="flex min-w-0 items-center gap-2.5">
-                          <KeyRound
-                            className={cn(
-                              'size-3.5 shrink-0',
-                              isActive ? 'text-accent' : 'text-fg-subtle',
-                            )}
-                          />
-                          <span className="truncate font-mono">{leaf}</span>
-                        </span>
+                        <KeyRound
+                          className={cn('size-4 shrink-0', isActive ? 'text-fg' : 'text-fg-subtle')}
+                          aria-hidden
+                        />
+                        <span className="truncate font-mono">{leaf}</span>
                       </button>
                     )
                   })}
                 </>
               )}
             </div>
-          </ScrollArea>
 
-          <div className="flex items-center justify-between border-t border-hairline px-3.5 py-2 font-mono text-[10px] text-fg-subtle">
-            <span>
-              {folders.length} folder{folders.length === 1 ? '' : 's'}
-            </span>
-            <span>
-              {leaves.length} secret{leaves.length === 1 ? '' : 's'}
-            </span>
+            <div className="flex items-center justify-between border-t border-hairline px-3 py-2 text-2xs text-fg-subtle tabular-nums">
+              <span>
+                {folders.length} folder{folders.length === 1 ? '' : 's'}
+              </span>
+              <span>
+                {leaves.length} secret{leaves.length === 1 ? '' : 's'}
+              </span>
+            </div>
           </div>
         </aside>
 
-        {/* Right Pane: Secret Inspector & Editor */}
-        <section className="flex min-h-0 flex-col overflow-hidden bg-canvas">
+        {/* Detail */}
+        <section className="min-w-0">
           {!resolvedSecretPath ? (
-            <div className="flex flex-1 flex-col items-center justify-center p-8 text-center">
-              <div className="mb-3 flex size-12 items-center justify-center rounded-2xl border border-hairline bg-surface text-fg-subtle">
-                <KeyRound className="size-5" />
-              </div>
-              <h2 className="text-sm font-semibold text-fg">Select a secret to inspect or edit</h2>
-              <p className="mt-1 max-w-sm text-xs text-fg-muted">
-                Choose a secret leaf from{' '}
-                <code className="font-mono">
-                  {cleanMount}/{cleanPath}
-                </code>{' '}
-                to view versions, export payloads, or edit with CAS protection.
+            <div className="flex flex-col items-start gap-2 rounded-lg border border-dashed border-hairline-strong px-6 py-8">
+              <FolderTree className="size-5 text-fg-subtle" aria-hidden />
+              <p className="text-sm font-medium text-fg">Select a secret</p>
+              <p className="max-w-md text-sm text-fg-muted">
+                Choose a secret from{' '}
+                <span className="font-mono">
+                  {cleanMount}
+                  {cleanPath ? `/${cleanPath}` : ''}
+                </span>{' '}
+                to view its values.
               </p>
-              <Button
-                size="sm"
-                variant="secondary"
-                className="mt-4"
-                onClick={openCreateSecretDialog}
-              >
-                <Plus className="size-3.5" />
-                Create Secret in {cleanPath ? `${cleanPath}/` : `${cleanMount}/`}
-              </Button>
+              <div className="mt-2">
+                <Button size="sm" variant="secondary" onClick={openCreateSecretDialog}>
+                  <Plus className="size-3.5" />
+                  New secret
+                </Button>
+              </div>
             </div>
-          ) : secretQuery.isLoading ? (
-            <div className="space-y-4 p-6">
-              <Skeleton className="h-10 w-2/3 rounded-xl" />
-              <Skeleton className="h-64 w-full rounded-xl" />
+          ) : secretQuery.isPending ? (
+            <div aria-hidden>
+              <Skeleton className="h-6 w-64" />
+              <div className="mt-5 grid gap-x-8 gap-y-3 rounded-lg border border-hairline px-4 py-3.5 sm:grid-cols-3">
+                {[0, 1, 2].map((i) => (
+                  <div key={i} className="flex flex-col gap-1.5">
+                    <Skeleton className="h-3 w-14" />
+                    <Skeleton className="h-4 w-20" />
+                  </div>
+                ))}
+              </div>
+              <div className="mt-6 overflow-hidden rounded-lg border border-hairline bg-row">
+                {[0, 1, 2, 3, 4].map((i) => (
+                  <div
+                    key={i}
+                    className="flex h-10 items-center gap-4 border-t border-hairline px-3 first:border-t-0"
+                  >
+                    <Skeleton className="h-4 w-32" />
+                    <Skeleton className="h-4 w-48" />
+                  </div>
+                ))}
+              </div>
             </div>
           ) : secretQuery.isError ? (
-            <div className="p-6">
-              <div className="rounded-xl border border-danger/35 bg-danger/10 p-4 text-xs text-danger">
-                <div className="font-semibold">
-                  Failed to read{' '}
-                  <code className="font-mono">
-                    {cleanMount}/{resolvedSecretPath}
-                  </code>
-                </div>
-                <p className="mt-1">
-                  {secretQuery.error instanceof Error
-                    ? secretQuery.error.message
-                    : 'Secret may be deleted, destroyed, or inaccessible.'}
-                </p>
-                <div className="mt-3 flex items-center gap-2">
-                  <Button size="xs" variant="secondary" onClick={() => setVersionsOpen(true)}>
-                    <History className="size-3" />
-                    Inspect Versions
+            <div>
+              <p className="text-sm text-danger">
+                Couldn’t read{' '}
+                <span className="font-mono">
+                  {cleanMount}/{resolvedSecretPath}
+                </span>
+                . {secretQuery.error instanceof Error ? secretQuery.error.message : ''}
+              </p>
+              <div className="mt-4 flex gap-2">
+                <Button size="sm" variant="secondary" onClick={() => void handleReloadSecret()}>
+                  Retry
+                </Button>
+                {meta ? (
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    aria-expanded={versionsOpen}
+                    onClick={() => setVersionsOpen((o) => !o)}
+                  >
+                    <History className="size-3.5" />
+                    Versions
                   </Button>
-                  <Button size="xs" variant="ghost" onClick={() => void handleReloadSecret()}>
-                    Retry
-                  </Button>
-                </div>
+                ) : null}
               </div>
             </div>
           ) : (
             <>
-              {/* Secret Header & Action Toolbar */}
-              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-hairline bg-surface/50 px-5 py-3.5">
+              <div className="flex flex-wrap items-start justify-between gap-3">
                 <div className="min-w-0">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <h2 className="truncate font-mono text-sm font-semibold text-fg">
-                      {cleanMount}/{resolvedSecretPath}
-                    </h2>
-                    <Badge variant="default" className="font-mono">
-                      v{currentVersion}
-                    </Badge>
-                    {metadataQuery.data?.cas_required ? (
-                      <Badge variant="info">CAS required</Badge>
-                    ) : null}
-                    {dirty ? <Badge variant="warning">Unsaved changes</Badge> : null}
-                  </div>
-                  <div className="mt-1 flex flex-wrap items-center gap-3 text-[11px] text-fg-subtle">
-                    <span>
-                      Updated{' '}
-                      {formatRelativeTime(
-                        metadataQuery.data?.updated_time ?? secretQuery.data?.metadata.created_time,
-                      )}
-                    </span>
-                    <span>·</span>
-                    <span className="font-mono">
-                      {Object.keys(activeSecretsForExport).length} keys
-                    </span>
-                  </div>
+                  <h2 className="truncate font-mono text-base font-medium text-fg">
+                    {cleanMount}/{resolvedSecretPath}
+                  </h2>
+                  {isAppEnvPath ? (
+                    <Link
+                      to="/apps/$mount/$app"
+                      params={{ mount: cleanMount, app: secretSegments[0] ?? '' }}
+                      className="mt-1 inline-flex items-center gap-1 text-sm text-fg-muted outline-none underline-offset-4 hover:text-fg hover:underline focus-visible:ring-2 focus-visible:ring-accent/40"
+                    >
+                      Open in application view
+                      <ArrowRight className="size-3.5" aria-hidden />
+                    </Link>
+                  ) : null}
                 </div>
 
-                <div className="flex flex-wrap items-center gap-2">
-                  <Button size="sm" variant="outline" onClick={() => setVersionsOpen(true)}>
-                    <History className="size-3.5 text-info" />
-                    Versions
-                  </Button>
-
-                  <EnvExportMenu
-                    env={secretLeafName}
-                    appName={secretParentName}
-                    secrets={activeSecretsForExport}
-                    size="sm"
-                  />
-
-                  <Button
-                    size="sm"
-                    variant="destructive"
-                    onClick={() => setDeleteDialogOpen(true)}
-                    title="Delete entire secret metadata & all versions"
-                  >
-                    <Trash2 className="size-3.5" />
-                    Delete Path
-                  </Button>
-                </div>
-              </div>
-
-              {/* Editor Body */}
-              <div className="flex min-h-0 flex-1 flex-col overflow-hidden p-5">
-                {casConflict ? (
-                  <div className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-danger/35 bg-danger/10 px-3.5 py-2.5 text-xs text-danger">
-                    <div className="flex items-start gap-2">
-                      <AlertTriangle className="mt-0.5 size-4 shrink-0" />
-                      <span>{casConflict}</span>
-                    </div>
-                    <Button size="xs" variant="secondary" onClick={() => void handleReloadSecret()}>
-                      <RefreshCw className="size-3" />
-                      Reload Latest
+                <div className="flex shrink-0 flex-wrap items-center gap-2">
+                  {editing ? null : (
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      aria-pressed={globalRevealed}
+                      onClick={() => {
+                        setGlobalRevealed((v) => !v)
+                        setRevealedOverrides({})
+                      }}
+                    >
+                      {globalRevealed ? <EyeOff /> : <Eye />}
+                      {globalRevealed ? 'Mask' : 'Reveal'}
                     </Button>
-                  </div>
-                ) : null}
-
-                <Tabs
-                  value={editorMode}
-                  onValueChange={handleSwitchMode}
-                  className="flex min-h-0 flex-1 flex-col"
-                >
-                  <div className="flex flex-wrap items-center justify-between gap-3">
-                    <TabsList>
-                      <TabsTrigger value="table">
-                        <Table2 className="size-3.5" />
-                        Key-Value Table
-                      </TabsTrigger>
-                      <TabsTrigger value="json">
-                        <Braces className="size-3.5" />
-                        Raw JSON
-                      </TabsTrigger>
-                    </TabsList>
-
-                    <div className="flex flex-wrap items-center gap-3">
-                      {editorMode === 'table' ? (
-                        <label className="flex cursor-pointer items-center gap-1.5 text-xs text-fg-muted select-none">
-                          <Switch
-                            size="sm"
-                            checked={globalRevealed}
-                            onCheckedChange={(checked) => {
-                              setGlobalRevealed(Boolean(checked))
-                              setRevealedOverrides({})
-                            }}
-                          />
-                          {globalRevealed ? (
-                            <Eye className="size-3.5 text-accent" />
-                          ) : (
-                            <EyeOff className="size-3.5 text-fg-subtle" />
-                          )}
-                          <span>Reveal all</span>
-                        </label>
-                      ) : rawJsonUnlocked ? (
-                        <Button size="xs" variant="outline" onClick={handleFormatJson}>
-                          Format JSON
-                        </Button>
-                      ) : null}
-
-                      {dirty ? (
-                        <Button size="sm" variant="ghost" onClick={handleDiscardChanges}>
-                          <RotateCcw className="size-3.5" />
-                          Discard
-                        </Button>
-                      ) : null}
-
+                  )}
+                  <Button size="sm" variant="secondary" onClick={() => void handleCopyJson()}>
+                    <Copy className="size-3.5" />
+                    Copy as JSON
+                  </Button>
+                  <DropdownMenu>
+                    <DropdownMenuTrigger
+                      className={cn(buttonVariants({ variant: 'secondary', size: 'sm' }), 'px-2')}
+                      aria-label="More actions for this secret"
+                    >
+                      <MoreHorizontal className="size-3.5" />
+                    </DropdownMenuTrigger>
+                    <DropdownMenuContent align="end">
+                      <DropdownMenuItem
+                        aria-expanded={versionsOpen}
+                        onClick={() => setVersionsOpen((o) => !o)}
+                      >
+                        <History className="size-4" />
+                        {versionsOpen ? 'Hide versions' : 'Versions'}
+                      </DropdownMenuItem>
+                      <DropdownMenuSeparator />
+                      <DropdownMenuItem destructive onClick={() => setDeleteDialogOpen(true)}>
+                        <Trash2 className="size-4" />
+                        Delete secret
+                      </DropdownMenuItem>
+                    </DropdownMenuContent>
+                  </DropdownMenu>
+                  {editing ? (
+                    <>
+                      <Button size="sm" variant="secondary" onClick={handleDiscardChanges}>
+                        Discard
+                      </Button>
                       <Button
                         size="sm"
                         disabled={!dirty || Boolean(validationError) || saveMutation.isPending}
                         onClick={() => saveMutation.mutate()}
                       >
-                        <Save className="size-3.5" />
-                        {saveMutation.isPending ? 'Saving…' : `Save (CAS v${currentVersion})`}
+                        {saveMutation.isPending ? 'Saving…' : 'Save'}
                       </Button>
-                    </div>
-                  </div>
+                    </>
+                  ) : (
+                    <Button size="sm" variant="secondary" onClick={startEditing}>
+                      Edit
+                    </Button>
+                  )}
+                </div>
+              </div>
 
-                  {/* Table Editor */}
-                  <TabsContent
-                    value="table"
-                    className="flex min-h-0 flex-1 flex-col overflow-hidden"
-                  >
-                    {tableValidation.error ? (
-                      <div className="mb-3 flex items-center gap-2 rounded-lg border border-danger/35 bg-danger/10 px-3 py-2 text-xs text-danger">
-                        <AlertTriangle className="size-3.5 shrink-0" />
-                        <span>{tableValidation.error}</span>
-                      </div>
-                    ) : null}
-
-                    <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border border-hairline bg-surface/40">
-                      <div className="grid grid-cols-[minmax(180px,0.9fr)_1.4fr_auto] gap-3 border-b border-hairline bg-surface-elevated/60 px-3.5 py-2 text-[11px] font-semibold tracking-wide text-fg-muted uppercase">
-                        <div>Key</div>
-                        <div>Value</div>
-                        <div className="w-20 text-right">Actions</div>
-                      </div>
-
-                      <ScrollArea className="min-h-0 flex-1">
-                        {rows.length === 0 ? (
-                          <div className="px-4 py-10 text-center text-xs text-fg-muted">
-                            This secret has no keys. Add a key below to populate it.
-                          </div>
+              <div className="mt-5">
+                <PropertyList
+                  columns={3}
+                  items={[
+                    {
+                      label: 'Version',
+                      mono: true,
+                      value: `v${currentVersion}`,
+                    },
+                    {
+                      label: 'Created',
+                      value: metadataQuery.isPending ? (
+                        <Skeleton className="h-4 w-24" />
+                      ) : meta?.created_time ? (
+                        <span title={meta.created_time}>
+                          {formatRelativeTime(meta.created_time)}
+                        </span>
+                      ) : (
+                        '—'
+                      ),
+                    },
+                    {
+                      label: 'Updated',
+                      value: metadataQuery.isPending ? (
+                        <Skeleton className="h-4 w-24" />
+                      ) : meta?.updated_time ? (
+                        <span title={meta.updated_time}>
+                          {formatRelativeTime(meta.updated_time)}
+                        </span>
+                      ) : (
+                        '—'
+                      ),
+                    },
+                    {
+                      label: 'Versions kept',
+                      mono: true,
+                      value: metadataQuery.isPending ? (
+                        <Skeleton className="h-4 w-16" />
+                      ) : meta ? (
+                        meta.max_versions > 0 ? (
+                          `${versions.length} of ${meta.max_versions}`
                         ) : (
-                          <div className="divide-y divide-hairline/60">
-                            {rows.map((row) => {
-                              const isRowRevealed = revealedOverrides[row.id] ?? globalRevealed
-                              const isMultiline = row.value.includes('\n')
-                              return (
-                                <div
-                                  key={row.id}
-                                  className="grid grid-cols-[minmax(180px,0.9fr)_1.4fr_auto] items-start gap-3 px-3.5 py-2.5"
-                                >
+                          `${versions.length}`
+                        )
+                      ) : (
+                        '—'
+                      ),
+                    },
+                    {
+                      label: 'CAS required',
+                      value: metadataQuery.isPending ? (
+                        <Skeleton className="h-4 w-10" />
+                      ) : meta ? (
+                        meta.cas_required ? (
+                          'Yes'
+                        ) : (
+                          'No'
+                        )
+                      ) : (
+                        '—'
+                      ),
+                    },
+                  ]}
+                />
+              </div>
+
+              {editing ? (
+                <div className="mt-5 flex flex-wrap items-center justify-between gap-3">
+                  <span className="flex items-center gap-2 text-sm">
+                    {dirty ? (
+                      <span className="inline-flex items-center gap-1.5 text-warning">
+                        <span aria-hidden className="size-1.5 rounded-full bg-warning" />
+                        Unsaved changes
+                      </span>
+                    ) : (
+                      <span className="text-fg-muted">
+                        Saving writes a new version (CAS v{currentVersion}).
+                      </span>
+                    )}
+                  </span>
+                  {validationError ? (
+                    <p className="text-sm text-danger">{validationError}</p>
+                  ) : null}
+                </div>
+              ) : null}
+
+              {casConflict ? (
+                <div className="mt-4 flex flex-wrap items-center justify-between gap-2 rounded-md border border-danger/40 bg-danger/10 px-3 py-2">
+                  <p className="text-sm text-danger">{casConflict}</p>
+                  <Button size="sm" variant="secondary" onClick={() => void handleReloadSecret()}>
+                    <RefreshCw className="size-3.5" />
+                    Reload latest
+                  </Button>
+                </div>
+              ) : null}
+
+              <div className="mt-4">
+                <TableShell>
+                  <Table>
+                    <THead>
+                      <Tr>
+                        <Th className="w-64">Key</Th>
+                        <Th>Value</Th>
+                        <Th className="w-26" aria-label="" />
+                      </Tr>
+                    </THead>
+                    <tbody>
+                      {rows.length === 0 ? (
+                        <Tr>
+                          <Td colSpan={3} className="py-8 text-center text-sm text-fg-muted">
+                            No keys in this secret.
+                          </Td>
+                        </Tr>
+                      ) : (
+                        rows.map((row) => {
+                          const isRevealed = revealedOverrides[row.id] ?? globalRevealed
+                          const isMultiline = row.value.includes('\n')
+                          return (
+                            <Tr key={row.id} className={cn(editing && 'h-auto')}>
+                              <Td className="max-w-64">
+                                {editing ? (
                                   <Input
                                     value={row.key}
                                     onChange={(e) => handleUpdateRow(row.id, 'key', e.target.value)}
-                                    placeholder="SECRET_KEY"
-                                    className="h-8.5 font-mono text-xs"
+                                    placeholder="KEY_NAME"
+                                    aria-label={`Key name for row ${row.key || ''}`}
+                                    className="h-8 font-mono"
                                   />
-
-                                  {isMultiline && isRowRevealed ? (
-                                    <Textarea
-                                      value={row.value}
-                                      onChange={(e) =>
-                                        handleUpdateRow(row.id, 'value', e.target.value)
-                                      }
-                                      className="min-h-[72px] font-mono text-xs"
-                                    />
-                                  ) : isMultiline && !isRowRevealed ? (
+                                ) : (
+                                  <span
+                                    className="block truncate font-mono text-sm"
+                                    title={row.key}
+                                  >
+                                    {row.key}
+                                  </span>
+                                )}
+                              </Td>
+                              <Td>
+                                {editing ? (
+                                  isMultiline && !isRevealed ? (
                                     <button
                                       type="button"
                                       onClick={() =>
@@ -955,46 +1051,91 @@ export function KvBrowserView({ mount, path, selectedSecret, onNavigate }: KvBro
                                           [row.id]: true,
                                         }))
                                       }
-                                      className="flex h-8.5 w-full cursor-pointer items-center justify-between rounded-lg border border-hairline bg-canvas/80 px-3 font-mono text-xs text-fg-muted hover:border-hairline-strong"
-                                      title="Reveal multiline secret before editing"
+                                      className="flex h-8 w-full cursor-pointer items-center justify-between rounded-md border border-hairline bg-surface px-2.5 font-mono text-sm text-fg-subtle outline-none hover:border-hairline-strong focus-visible:ring-2 focus-visible:ring-accent/40"
+                                      title="Reveal multiline value before editing"
                                     >
-                                      <span>••••••••••••••• (multiline)</span>
-                                      <span className="text-[10px] text-accent">Reveal</span>
+                                      <span>{MASK}</span>
+                                      <span className="text-xs text-fg-muted">Reveal</span>
                                     </button>
+                                  ) : isMultiline && isRevealed ? (
+                                    <Textarea
+                                      value={row.value}
+                                      onChange={(e) =>
+                                        handleUpdateRow(row.id, 'value', e.target.value)
+                                      }
+                                      rows={3}
+                                      aria-label={`Value for ${row.key}`}
+                                      className="font-mono"
+                                    />
                                   ) : (
                                     <Input
-                                      type={isRowRevealed ? 'text' : 'password'}
+                                      type={isRevealed ? 'text' : 'password'}
                                       value={row.value}
                                       onChange={(e) =>
                                         handleUpdateRow(row.id, 'value', e.target.value)
                                       }
                                       placeholder="value"
-                                      className="h-8.5 font-mono text-xs"
+                                      aria-label={`Value for ${row.key}`}
+                                      className="h-8 font-mono"
                                     />
-                                  )}
-
-                                  <div className="flex w-20 items-center justify-end gap-1 pt-0.5">
+                                  )
+                                ) : (
+                                  <span
+                                    className="block truncate font-mono text-sm"
+                                    title={isRevealed ? row.value : undefined}
+                                  >
+                                    {isRevealed ? (
+                                      row.value || <span className="text-fg-subtle">(empty)</span>
+                                    ) : (
+                                      <>
+                                        <span aria-hidden className="text-fg-subtle">
+                                          {MASK}
+                                        </span>
+                                        <span className="sr-only">Masked value</span>
+                                      </>
+                                    )}
+                                  </span>
+                                )}
+                              </Td>
+                              <Td>
+                                <RowActions>
+                                  <Button
+                                    size="icon-sm"
+                                    variant="ghost"
+                                    onClick={() =>
+                                      setRevealedOverrides((prev) => ({
+                                        ...prev,
+                                        [row.id]: !(prev[row.id] ?? globalRevealed),
+                                      }))
+                                    }
+                                    aria-label={
+                                      isRevealed ? `Hide ${row.key}` : `Reveal ${row.key}`
+                                    }
+                                    title={isRevealed ? 'Hide value' : 'Reveal value'}
+                                  >
+                                    {isRevealed ? (
+                                      <EyeOff className="size-3.5" />
+                                    ) : (
+                                      <Eye className="size-3.5" />
+                                    )}
+                                  </Button>
+                                  {editing ? (
                                     <Button
                                       size="icon-sm"
                                       variant="ghost"
-                                      onClick={() =>
-                                        setRevealedOverrides((prev) => ({
-                                          ...prev,
-                                          [row.id]: !(prev[row.id] ?? globalRevealed),
-                                        }))
-                                      }
-                                      title={isRowRevealed ? 'Mask value' : 'Reveal value'}
+                                      onClick={() => handleRemoveRow(row.id)}
+                                      aria-label={`Remove ${row.key}`}
+                                      title="Remove key"
+                                      className="hover:text-danger"
                                     >
-                                      {isRowRevealed ? (
-                                        <EyeOff className="size-3.5" />
-                                      ) : (
-                                        <Eye className="size-3.5" />
-                                      )}
+                                      <Trash2 className="size-3.5" />
                                     </Button>
+                                  ) : (
                                     <Button
                                       size="icon-sm"
                                       variant="ghost"
                                       onClick={() => void handleCopyRowValue(row)}
+                                      aria-label={`Copy value of ${row.key}`}
                                       title="Copy value"
                                     >
                                       {copiedRowId === row.id ? (
@@ -1003,105 +1144,161 @@ export function KvBrowserView({ mount, path, selectedSecret, onNavigate }: KvBro
                                         <Copy className="size-3.5" />
                                       )}
                                     </Button>
-                                    <Button
-                                      size="icon-sm"
-                                      variant="ghost"
-                                      onClick={() => handleRemoveRow(row.id)}
-                                      title="Remove key"
-                                      className="hover:text-danger"
-                                    >
-                                      <Trash2 className="size-3.5" />
-                                    </Button>
-                                  </div>
-                                </div>
-                              )
-                            })}
-                          </div>
-                        )}
-                      </ScrollArea>
-
-                      <div className="border-t border-hairline bg-surface-elevated/35 px-3.5 py-2.5">
-                        <Button size="xs" variant="secondary" onClick={handleAddRow}>
-                          <Plus className="size-3.5" />
-                          Add Key
-                        </Button>
-                      </div>
-                    </div>
-                  </TabsContent>
-
-                  {/* Raw JSON Editor */}
-                  <TabsContent
-                    value="json"
-                    className="flex min-h-0 flex-1 flex-col overflow-hidden"
-                  >
-                    {!rawJsonUnlocked ? (
-                      <div className="flex flex-1 flex-col items-center justify-center rounded-xl border border-hairline bg-canvas/50 p-8 text-center">
-                        <EyeOff className="mb-2.5 size-6 text-fg-subtle" />
-                        <p className="text-sm font-medium text-fg">
-                          Raw JSON payload is masked by default
-                        </p>
-                        <p className="mt-1 max-w-sm text-xs text-fg-muted">
-                          Reveal raw JSON to inspect or edit all key-value pairs for{' '}
-                          <code className="font-mono text-fg">{resolvedSecretPath}</code>.
-                        </p>
-                        <Button
-                          size="sm"
-                          variant="secondary"
-                          className="mt-4"
-                          onClick={() => setRawJsonUnlockedForPath(resolvedSecretPath)}
-                        >
-                          <Eye className="size-3.5" />
-                          Reveal &amp; Edit Raw JSON
-                        </Button>
-                      </div>
-                    ) : (
-                      <>
-                        {jsonValidation.error ? (
-                          <div className="mb-3 flex items-center gap-2 rounded-lg border border-danger/35 bg-danger/10 px-3 py-2 font-mono text-xs text-danger">
-                            <AlertTriangle className="size-3.5 shrink-0" />
-                            <span>{jsonValidation.error}</span>
-                          </div>
-                        ) : null}
-
-                        <Textarea
-                          value={rawJson}
-                          onChange={(e) => {
-                            const val = e.target.value
-                            updateDraft((base) => ({
-                              ...base,
-                              rawJson: val,
-                              dirty: true,
-                            }))
-                          }}
-                          spellCheck={false}
-                          className="min-h-[320px] flex-1 resize-none font-mono text-xs leading-relaxed"
-                        />
-                      </>
-                    )}
-                  </TabsContent>
-                </Tabs>
+                                  )}
+                                </RowActions>
+                              </Td>
+                            </Tr>
+                          )
+                        })
+                      )}
+                      {editing ? (
+                        <Tr>
+                          <Td colSpan={3} className="py-2">
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              className="-ml-2.5"
+                              onClick={handleAddRow}
+                            >
+                              <Plus className="size-3.5" />
+                              Add key
+                            </Button>
+                          </Td>
+                        </Tr>
+                      ) : null}
+                    </tbody>
+                  </Table>
+                </TableShell>
               </div>
             </>
           )}
+
+          {/* Inline versions */}
+          {resolvedSecretPath && versionsOpen ? (
+            <div className="mt-8">
+              <div className="flex items-baseline gap-2">
+                <h3 className="text-base font-medium text-fg">Versions</h3>
+                {metadataQuery.isPending ? (
+                  <Skeleton className="h-4 w-8" />
+                ) : (
+                  <span className="text-sm text-fg-subtle tabular-nums">({versions.length})</span>
+                )}
+              </div>
+
+              <div className="mt-3">
+                {metadataQuery.isPending ? (
+                  <div aria-hidden>
+                    {[0, 1, 2].map((i) => (
+                      <div key={i} className="flex h-10 items-center border-b border-hairline">
+                        <Skeleton className="h-4 w-56" />
+                      </div>
+                    ))}
+                  </div>
+                ) : metadataQuery.isError ? (
+                  <p className="text-sm text-danger">
+                    Couldn’t load versions.{' '}
+                    {metadataQuery.error instanceof Error ? metadataQuery.error.message : ''}
+                  </p>
+                ) : versions.length === 0 ? (
+                  <p className="text-sm text-fg-muted">No versions yet.</p>
+                ) : (
+                  <TableShell>
+                    <Table>
+                      <tbody>
+                        {versions.map((v) => {
+                          const isCurrent =
+                            v.version === currentVersion && !v.deleted && !v.destroyed
+                          const busy =
+                            restoreMutation.isPending ||
+                            deleteVersionMutation.isPending ||
+                            undeleteVersionMutation.isPending ||
+                            destroyVersionMutation.isPending
+                          return (
+                            <Tr key={v.version}>
+                              <Td className="w-40">
+                                <span className="flex items-center gap-2">
+                                  <span className="font-mono text-sm tabular-nums">
+                                    v{v.version}
+                                  </span>
+                                  {isCurrent ? <Badge variant="secondary">Current</Badge> : null}
+                                  {v.destroyed ? <Badge variant="danger">Destroyed</Badge> : null}
+                                  {v.deleted ? <Badge variant="warning">Deleted</Badge> : null}
+                                </span>
+                              </Td>
+                              <Td>
+                                <span
+                                  className="text-sm text-fg-muted"
+                                  title={v.createdTime ?? undefined}
+                                >
+                                  {v.createdTime ? formatRelativeTime(v.createdTime) : '—'}
+                                </span>
+                              </Td>
+                              <Td className="text-right">
+                                <RowActions>
+                                  {!v.deleted && !v.destroyed && !isCurrent ? (
+                                    <Button
+                                      size="sm"
+                                      variant="ghost"
+                                      disabled={busy}
+                                      onClick={() => restoreMutation.mutate(v.version)}
+                                    >
+                                      Restore
+                                    </Button>
+                                  ) : null}
+                                  {!v.deleted && !v.destroyed ? (
+                                    <Button
+                                      size="sm"
+                                      variant="ghost"
+                                      disabled={busy}
+                                      onClick={() => deleteVersionMutation.mutate(v.version)}
+                                    >
+                                      Delete version
+                                    </Button>
+                                  ) : null}
+                                  {v.deleted ? (
+                                    <Button
+                                      size="sm"
+                                      variant="ghost"
+                                      disabled={busy}
+                                      onClick={() => undeleteVersionMutation.mutate(v.version)}
+                                    >
+                                      Restore
+                                    </Button>
+                                  ) : null}
+                                  {!v.destroyed ? (
+                                    <Button
+                                      size="sm"
+                                      variant="ghost"
+                                      disabled={busy}
+                                      onClick={() => setDestroyTarget(v.version)}
+                                      className="text-danger hover:text-danger"
+                                    >
+                                      Destroy
+                                    </Button>
+                                  ) : null}
+                                </RowActions>
+                              </Td>
+                            </Tr>
+                          )
+                        })}
+                      </tbody>
+                    </Table>
+                  </TableShell>
+                )}
+              </div>
+            </div>
+          ) : null}
         </section>
       </div>
 
-      {/* Versions Drawer */}
-      <VersionsDrawer
-        open={versionsOpen}
-        onOpenChange={setVersionsOpen}
-        mount={cleanMount}
-        path={resolvedSecretPath}
-      />
-
-      {/* Create New Secret Path Dialog */}
+      {/* Create secret */}
       <Dialog open={createDialogOpen} onOpenChange={setCreateDialogOpen}>
         <DialogContent className="max-w-lg">
           <DialogHeader>
-            <DialogTitle>Create New KV v2 Secret</DialogTitle>
-            <DialogDescription className="font-mono text-[11px]">
-              Writes to <code className="font-mono">{cleanMount}/data/&lt;path&gt;</code> with CAS 0
-              (fails safely if path already exists).
+            <DialogTitle>New secret</DialogTitle>
+            <DialogDescription>
+              Writes to <span className="font-mono text-fg">{cleanMount}/data/&lt;path&gt;</span>{' '}
+              with CAS 0.
             </DialogDescription>
           </DialogHeader>
 
@@ -1111,15 +1308,15 @@ export function KvBrowserView({ mount, path, selectedSecret, onNavigate }: KvBro
               e.stopPropagation()
               void createForm.handleSubmit()
             }}
-            className="space-y-4"
+            className="flex flex-col gap-4"
           >
             <createForm.Field name="path" validators={{ onChange: newSecretSchema.shape.path }}>
               {(field) => {
                 const err = field.state.meta.errors[0]
                 return (
-                  <div className="space-y-1.5">
+                  <div className="flex flex-col gap-1.5">
                     <Label htmlFor="kv-new-secret-path">
-                      Secret Path (relative to {cleanMount}/)
+                      Path <span className="text-fg-subtle">(relative to {cleanMount}/)</span>
                     </Label>
                     <Input
                       id="kv-new-secret-path"
@@ -1127,20 +1324,20 @@ export function KvBrowserView({ mount, path, selectedSecret, onNavigate }: KvBro
                       onBlur={field.handleBlur}
                       onChange={(e) => field.handleChange(e.target.value)}
                       placeholder="payments-api/staging"
-                      className="font-mono text-xs"
+                      className="font-mono"
                       autoFocus
                     />
                     {field.state.meta.isTouched && err ? (
-                      <p className="text-[11px] text-danger">{formatFormError(err)}</p>
+                      <p className="text-xs text-danger">{formatFormError(err)}</p>
                     ) : null}
                   </div>
                 )
               }}
             </createForm.Field>
 
-            <div className="space-y-2">
+            <div className="flex flex-col gap-2">
               <div className="flex items-center justify-between">
-                <Label>Initial Key-Value Pairs</Label>
+                <Label>Key-value pairs</Label>
                 <Button
                   size="xs"
                   variant="ghost"
@@ -1149,10 +1346,10 @@ export function KvBrowserView({ mount, path, selectedSecret, onNavigate }: KvBro
                   }
                 >
                   <Plus className="size-3" />
-                  Add Row
+                  Add row
                 </Button>
               </div>
-              <div className="max-h-52 space-y-2 overflow-y-auto pr-1">
+              <div className="flex max-h-52 flex-col gap-2 overflow-y-auto pr-1">
                 {newRows.map((row) => (
                   <div key={row.id} className="grid grid-cols-[1fr_1fr_auto] items-center gap-2">
                     <Input
@@ -1163,7 +1360,8 @@ export function KvBrowserView({ mount, path, selectedSecret, onNavigate }: KvBro
                         )
                       }
                       placeholder="KEY_NAME"
-                      className="h-8 font-mono text-xs"
+                      aria-label="New key name"
+                      className="h-8 font-mono"
                     />
                     <Input
                       value={row.value}
@@ -1172,13 +1370,15 @@ export function KvBrowserView({ mount, path, selectedSecret, onNavigate }: KvBro
                           prev.map((r) => (r.id === row.id ? { ...r, value: e.target.value } : r)),
                         )
                       }
-                      placeholder="secret value"
-                      className="h-8 font-mono text-xs"
+                      placeholder="value"
+                      aria-label="New key value"
+                      className="h-8 font-mono"
                     />
                     <Button
                       size="icon-sm"
                       variant="ghost"
                       disabled={newRows.length <= 1}
+                      aria-label="Remove row"
                       onClick={() => setNewRows((prev) => prev.filter((r) => r.id !== row.id))}
                     >
                       <Trash2 className="size-3.5" />
@@ -1189,14 +1389,13 @@ export function KvBrowserView({ mount, path, selectedSecret, onNavigate }: KvBro
             </div>
 
             <DialogFooter>
-              <Button variant="outline" size="sm" onClick={() => setCreateDialogOpen(false)}>
+              <Button variant="ghost" size="sm" onClick={() => setCreateDialogOpen(false)}>
                 Cancel
               </Button>
               <createForm.Subscribe selector={(s) => [s.isSubmitting]}>
                 {([isSubmitting]) => (
                   <Button type="submit" size="sm" disabled={isSubmitting}>
-                    <Plus className="size-3.5" />
-                    {isSubmitting ? 'Creating…' : 'Create Secret'}
+                    {isSubmitting ? 'Creating…' : 'Create secret'}
                   </Button>
                 )}
               </createForm.Subscribe>
@@ -1205,25 +1404,21 @@ export function KvBrowserView({ mount, path, selectedSecret, onNavigate }: KvBro
         </DialogContent>
       </Dialog>
 
-      {/* Delete Secret Metadata Confirmation */}
+      {/* Delete secret */}
       <AlertDialog open={deleteDialogOpen} onOpenChange={setDeleteDialogOpen}>
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle className="flex items-center gap-2 text-danger">
-              <Trash2 className="size-4" />
-              Delete Secret Path &amp; All Versions?
-            </AlertDialogTitle>
+            <AlertDialogTitle>Delete secret?</AlertDialogTitle>
             <AlertDialogDescription>
-              This sends{' '}
-              <code className="font-mono">
-                DELETE {cleanMount}/metadata/{resolvedSecretPath}
-              </code>{' '}
-              and permanently removes the secret, its custom metadata, and{' '}
-              <strong className="text-fg">every historical version</strong>. This cannot be undone.
+              Deletes{' '}
+              <span className="font-mono text-fg">
+                {cleanMount}/metadata/{resolvedSecretPath}
+              </span>{' '}
+              and every version of this secret. This cannot be undone.
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
-            <AlertDialogClose className="inline-flex h-8 cursor-pointer items-center justify-center rounded-md border border-hairline px-3 text-xs font-medium text-fg hover:bg-surface-elevated">
+            <AlertDialogClose className="inline-flex h-8 cursor-pointer items-center justify-center rounded-md border border-hairline px-3 text-sm text-fg outline-none hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-accent/40">
               Cancel
             </AlertDialogClose>
             <Button
@@ -1232,12 +1427,48 @@ export function KvBrowserView({ mount, path, selectedSecret, onNavigate }: KvBro
               disabled={deletePathMutation.isPending}
               onClick={() => deletePathMutation.mutate()}
             >
-              <Trash2 className="size-3.5" />
-              {deletePathMutation.isPending ? 'Deleting…' : 'Delete Permanently'}
+              {deletePathMutation.isPending ? 'Deleting…' : 'Delete secret'}
             </Button>
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
-    </div>
+
+      {/* Destroy version */}
+      <AlertDialog
+        open={destroyTarget !== null}
+        onOpenChange={(nextOpen) => {
+          if (!nextOpen) setDestroyTarget(null)
+        }}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Destroy v{destroyTarget ?? ''}?</AlertDialogTitle>
+            <AlertDialogDescription>
+              Permanently erases version{' '}
+              <span className="font-mono text-fg">v{destroyTarget ?? ''}</span> of{' '}
+              <span className="font-mono text-fg">
+                {cleanMount}/{resolvedSecretPath}
+              </span>
+              . Destroyed versions can never be read or restored.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogClose className="inline-flex h-8 cursor-pointer items-center justify-center rounded-md border border-hairline px-3 text-sm text-fg outline-none hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-accent/40">
+              Cancel
+            </AlertDialogClose>
+            <Button
+              size="sm"
+              variant="destructive"
+              disabled={destroyVersionMutation.isPending || destroyTarget === null}
+              onClick={() => {
+                if (destroyTarget !== null) destroyVersionMutation.mutate(destroyTarget)
+              }}
+            >
+              {destroyVersionMutation.isPending ? 'Destroying…' : 'Destroy version'}
+            </Button>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+    </PageWide>
   )
 }

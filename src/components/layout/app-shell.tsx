@@ -1,43 +1,36 @@
-import { useMemo, useState } from 'react'
-import { Link, useNavigate, useRouterState } from '@tanstack/react-router'
+import { useEffect, useMemo, useState } from 'react'
+import { Link, useNavigate, useRouter, useRouterState } from '@tanstack/react-router'
 import { useQueries, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useHotkey } from '@tanstack/react-hotkeys'
 import {
-  ChevronRight,
-  Clock,
-  Command as CommandIcon,
+  ChevronDown,
+  ChevronsUpDown,
   Database,
   ExternalLink,
-  FileCode2,
+  FileLock2,
   FolderTree,
+  House,
   Keyboard,
-  KeyRound,
-  LayoutDashboard,
   LogOut,
+  Menu,
   Moon,
-  PanelLeftClose,
-  PanelLeftOpen,
+  PanelLeft,
   Plus,
   RefreshCw,
-  Shield,
+  Search,
   ShieldCheck,
   Stamp,
   Sun,
 } from 'lucide-react'
-import { toast } from 'sonner'
-import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from '@/components/ui/dialog'
-import { Input } from '@/components/ui/input'
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu'
 import { Kbd } from '@/components/ui/kbd'
-import { Label } from '@/components/ui/label'
 import {
   Select,
   SelectContent,
@@ -45,12 +38,48 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select'
+import { Skeleton } from '@/components/ui/skeleton'
 import { useTheme } from '@/components/theme-provider'
 import { clearAuthSession, useOpenBaoClient, useTokenLease } from '@/features/auth/auth-store'
-import { baoQueries, baoQueryKeys, categorizeMounts } from '@/lib/openbao/queries'
+import { baoQueries, categorizeMounts } from '@/lib/openbao/queries'
 import { cn, formatDuration } from '@/lib/utils'
 import { CommandPalette } from './command-palette'
+import { NewApplicationDialog } from './new-application-dialog'
 import { ShortcutsDialog } from './shortcuts-dialog'
+
+const COLLAPSE_KEY = 'openbao-studio:sidebar-collapsed'
+
+function readCollapsed(): boolean {
+  try {
+    return window.localStorage.getItem(COLLAPSE_KEY) === '1'
+  } catch {
+    return false
+  }
+}
+
+/** Small authored mark: a vault door — square body, offset bolt. */
+export function BrandMark({ className }: { className?: string }) {
+  return (
+    <svg
+      viewBox="0 0 20 20"
+      fill="none"
+      aria-hidden
+      className={cn('size-5 shrink-0 text-fg', className)}
+    >
+      <rect
+        x="2.5"
+        y="2.5"
+        width="15"
+        height="15"
+        rx="2.5"
+        stroke="currentColor"
+        strokeWidth="1.5"
+      />
+      <circle cx="10" cy="10" r="3.25" stroke="currentColor" strokeWidth="1.5" />
+      <path d="M10 10h4.5" stroke="var(--brand-accent)" strokeWidth="1.5" strokeLinecap="round" />
+    </svg>
+  )
+}
 
 export function AppShell({ children }: { children: React.ReactNode }) {
   const client = useOpenBaoClient()
@@ -60,18 +89,41 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const { tokenInfo, isRenewing, renewNow } = useTokenLease({ tick: false, autoRenew: true })
   const pathname = useRouterState({ select: (s) => s.location.pathname })
 
-  const [collapsed, setCollapsed] = useState(false)
+  const [collapsed, setCollapsed] = useState(readCollapsed)
+  // Mobile drawer is open only for the path it was opened on, so navigating closes it.
+  const [mobileOpenAt, setMobileOpenAt] = useState<string | null>(null)
+  const mobileOpen = mobileOpenAt === pathname
+  const setMobileOpen = (open: boolean) => setMobileOpenAt(open ? pathname : null)
+  const [appsOpen, setAppsOpen] = useState(true)
   const [commandOpen, setCommandOpen] = useState(false)
   const [shortcutsOpen, setShortcutsOpen] = useState(false)
   const [newAppOpen, setNewAppOpen] = useState(false)
-  const [newAppName, setNewAppName] = useState('')
-  const [newAppMount, setNewAppMount] = useState('secret')
-  const [newAppEnv, setNewAppEnv] = useState('development')
-  const [creatingApp, setCreatingApp] = useState(false)
   const [selectedKvMount, setSelectedKvMount] = useState<string | null>(null)
+
+  const router = useRouter()
+
+  // Warm every route's code chunk once the browser is idle, so the first visit to any
+  // page never shows a blank pane while its JS loads.
+  useEffect(() => {
+    const warm = () => {
+      for (const route of Object.values(router.routesById)) {
+        if (route) void router.loadRouteChunk(route)?.catch(() => undefined)
+      }
+    }
+    const id = setTimeout(warm, 400)
+    return () => clearTimeout(id)
+  }, [router])
 
   const healthQuery = useQuery(baoQueries.health(client))
   const mountsQuery = useQuery(baoQueries.mounts(client))
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(COLLAPSE_KEY, collapsed ? '1' : '0')
+    } catch {
+      /* storage unavailable: preference is per-session */
+    }
+  }, [collapsed])
 
   const categorized = useMemo(
     () => categorizeMounts(mountsQuery.data?.secret ?? {}),
@@ -90,7 +142,6 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const appsByMount = useMemo(() => {
     return categorized.kvV2.map((m, idx) => {
       const keys = kvRootQueries[idx]?.data ?? []
-      // Folders end with '/'; filter clean app folders and skip 'shared/' infra bucket from top-level app pills unless needed
       const apps = keys
         .filter((k) => k.endsWith('/'))
         .map((k) => k.slice(0, -1))
@@ -100,11 +151,19 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     })
   }, [categorized.kvV2, kvRootQueries])
 
+  const activeMountIdx = categorized.kvV2.findIndex((m) => m.mount === activeKvMount)
+  const appsLoading =
+    mountsQuery.isPending || (activeMountIdx >= 0 && kvRootQueries[activeMountIdx]?.isPending)
   const activeMountApps = appsByMount.find((g) => g.mount === activeKvMount)?.apps ?? []
 
   useHotkey('Mod+K', (event) => {
     event.preventDefault()
     setCommandOpen((prev) => !prev)
+  })
+
+  useHotkey('Mod+B', (event) => {
+    event.preventDefault()
+    setCollapsed((prev) => !prev)
   })
 
   useHotkey('?', (event) => {
@@ -114,417 +173,384 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     setShortcutsOpen((prev) => !prev)
   })
 
-  async function handleCreateApp(e: React.FormEvent) {
-    e.preventDefault()
-    const cleanApp = newAppName.trim().replace(/^\/+|\/+$/g, '')
-    const cleanEnv = newAppEnv.trim().replace(/^\/+|\/+$/g, '')
-    if (!cleanApp || !cleanEnv) {
-      toast.error('Application name and initial environment are required')
-      return
-    }
-    setCreatingApp(true)
-    try {
-      await client.writeKvSecret({
-        mount: newAppMount,
-        path: `${cleanApp}/${cleanEnv}`,
-        data: {
-          APP_ENV: cleanEnv,
-        },
-        cas: 0,
-      })
-      await queryClient.invalidateQueries({ queryKey: baoQueryKeys.kvList(newAppMount, '') })
-      setNewAppOpen(false)
-      setNewAppName('')
-      toast.success(`Created ${cleanApp} (${cleanEnv})`)
-      void navigate({
-        to: '/apps/$mount/$app',
-        params: { mount: newAppMount, app: cleanApp },
-      })
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : 'Failed to create application')
-    } finally {
-      setCreatingApp(false)
-    }
-  }
-
   function handleSignOut() {
     clearAuthSession(queryClient)
     void navigate({ to: '/login', search: {} })
   }
 
-  return (
-    <div className="flex h-screen w-screen overflow-hidden bg-canvas text-fg">
-      {/* Sidebar */}
-      <aside
-        className={cn(
-          'flex h-full shrink-0 flex-col border-r border-hairline bg-surface/95 transition-[width] duration-200',
-          collapsed ? 'w-16' : 'w-68',
-        )}
-      >
-        {/* Brand Header */}
-        <div className="flex h-14 items-center justify-between border-b border-hairline px-3.5">
-          <Link to="/" className="flex items-center gap-2.5 overflow-hidden">
-            <div className="flex size-8 shrink-0 items-center justify-center rounded-lg border border-accent/40 bg-accent-soft text-accent shadow-xs">
-              <Shield className="size-4" />
-            </div>
-            {!collapsed ? (
-              <div className="min-w-0">
-                <div className="flex items-center gap-1.5">
-                  <span className="truncate text-sm font-semibold tracking-tight">
-                    OpenBao Studio
-                  </span>
-                </div>
-                <div className="flex items-center gap-1.5 text-[10px] text-fg-muted">
-                  <span
-                    className={cn(
-                      'size-1.5 rounded-full',
-                      healthQuery.data && !healthQuery.data.sealed ? 'bg-success' : 'bg-warning',
-                    )}
-                  />
-                  <span className="truncate font-mono">
-                    {healthQuery.data ? `v${healthQuery.data.version}` : 'connecting…'}
-                  </span>
-                </div>
-              </div>
-            ) : null}
-          </Link>
+  function openNewApp() {
+    setNewAppOpen(true)
+  }
+
+  const displayName = tokenInfo?.display_name || 'token'
+  const initials = displayName
+    .replace(/^(token|userpass|oidc|ldap)-/, '')
+    .split(/[\s._-]+/)
+    .filter(Boolean)
+    .slice(0, 2)
+    .map((p) => p[0]?.toUpperCase())
+    .join('')
+  const isRoot = tokenInfo?.policies.includes('root') ?? false
+  const narrow = collapsed && !mobileOpen
+
+  const sidebar = (
+    <aside
+      className={cn(
+        'flex h-full shrink-0 flex-col border-r border-hairline bg-sidebar',
+        narrow ? 'w-14' : 'w-60',
+      )}
+    >
+      {/* Wordmark */}
+      <div className={cn('flex h-14 items-center gap-2', narrow ? 'justify-center' : 'px-4')}>
+        <Link to="/" className="flex min-w-0 items-center gap-2.5" title="OpenBao Studio">
+          <BrandMark />
+          {!narrow ? (
+            <span className="truncate text-base font-semibold tracking-tight">OpenBao</span>
+          ) : null}
+        </Link>
+        {!narrow ? (
           <Button
             size="icon-sm"
             variant="ghost"
-            onClick={() => setCollapsed((c) => !c)}
-            aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+            className="ml-auto"
+            onClick={() => setCommandOpen(true)}
+            aria-label="Search (⌘K)"
+            title="Search  ⌘K"
           >
-            {collapsed ? (
-              <PanelLeftOpen className="size-4" />
+            <Search />
+          </Button>
+        ) : null}
+      </div>
+
+      <nav className="flex-1 overflow-y-auto px-2 pb-4" aria-label="Main">
+        <div className="flex flex-col gap-px">
+          {narrow ? (
+            <NavButton
+              icon={<Search />}
+              label="Search"
+              narrow
+              onClick={() => setCommandOpen(true)}
+            />
+          ) : null}
+          <NavLink to="/" icon={<House />} label="Home" active={pathname === '/'} narrow={narrow} />
+
+          {/* Applications tree */}
+          <div className="mt-px">
+            {narrow ? (
+              <NavButton
+                icon={<FileLock2 />}
+                label="Applications"
+                narrow
+                onClick={() => setCollapsed(false)}
+              />
             ) : (
-              <PanelLeftClose className="size-4" />
+              <div className="group/apps flex h-8 items-center rounded-md pr-1 hover:bg-surface-hover">
+                <button
+                  type="button"
+                  onClick={() => setAppsOpen((o) => !o)}
+                  aria-expanded={appsOpen}
+                  className="flex h-full flex-1 cursor-pointer items-center gap-2.5 rounded-md px-2 text-sm text-fg-muted outline-none group-hover/apps:text-fg focus-visible:ring-2 focus-visible:ring-accent/40 [&_svg]:size-4"
+                >
+                  <FileLock2 className="text-fg-subtle" />
+                  <span className="flex-1 text-left">Applications</span>
+                  <ChevronDown
+                    className={cn(
+                      'text-fg-subtle transition-transform duration-150',
+                      !appsOpen && '-rotate-90',
+                    )}
+                  />
+                </button>
+                <Button
+                  size="icon-sm"
+                  variant="ghost"
+                  className="size-6 opacity-0 group-hover/apps:opacity-100 focus-visible:opacity-100"
+                  onClick={openNewApp}
+                  aria-label="New application"
+                  title="New application"
+                >
+                  <Plus />
+                </Button>
+              </div>
             )}
+
+            {!narrow && appsOpen ? (
+              <div className="mt-px ml-4 flex flex-col gap-px border-l border-hairline pl-2">
+                {categorized.kvV2.length > 1 ? (
+                  <Select
+                    value={activeKvMount}
+                    onValueChange={(val) => {
+                      if (val) setSelectedKvMount(val)
+                    }}
+                  >
+                    <SelectTrigger
+                      aria-label="KV mount"
+                      className="h-7 border-transparent bg-transparent px-2 font-mono text-xs text-fg-subtle hover:border-transparent hover:bg-surface-hover"
+                    >
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {categorized.kvV2.map((m) => (
+                        <SelectItem key={m.mount} value={m.mount}>
+                          <span className="font-mono">{m.mount}/</span>
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                ) : null}
+
+                {appsLoading ? (
+                  <div
+                    className="flex flex-col gap-2.5 px-2 py-2"
+                    aria-label="Loading applications"
+                  >
+                    {[70, 55, 80, 62].map((w) => (
+                      <Skeleton key={w} className="h-3" style={{ width: `${w}%` }} />
+                    ))}
+                  </div>
+                ) : activeMountApps.length === 0 ? (
+                  <button
+                    type="button"
+                    onClick={openNewApp}
+                    className="flex h-8 cursor-pointer items-center gap-2 rounded-md px-2 text-sm text-fg-subtle hover:bg-surface-hover hover:text-fg"
+                  >
+                    <Plus className="size-3.5" /> New application
+                  </button>
+                ) : (
+                  activeMountApps.map((app) => {
+                    const active = pathname.startsWith(`/apps/${activeKvMount}/${app}`)
+                    return (
+                      <Link
+                        key={app}
+                        to="/apps/$mount/$app"
+                        params={{ mount: activeKvMount, app }}
+                        className={cn(
+                          'flex h-8 items-center truncate rounded-md px-2 text-sm transition-colors outline-none focus-visible:ring-2 focus-visible:ring-accent/40',
+                          active
+                            ? 'bg-surface-hover font-medium text-fg'
+                            : 'text-fg-muted hover:bg-surface-hover hover:text-fg',
+                        )}
+                        aria-current={active ? 'page' : undefined}
+                      >
+                        {app}
+                      </Link>
+                    )
+                  })
+                )}
+              </div>
+            ) : null}
+          </div>
+
+          {categorized.kvV2.map((m) => (
+            <NavLink
+              key={`browse-${m.mount}`}
+              to="/kv/$mount/browse"
+              params={{ mount: m.mount }}
+              search={{ path: '' }}
+              icon={<FolderTree />}
+              label={categorized.kvV2.length > 1 ? `Browse ${m.mount}/` : 'Browse KV'}
+              active={pathname.startsWith(`/kv/${m.mount}/browse`)}
+              narrow={narrow}
+            />
+          ))}
+        </div>
+
+        {categorized.transit.length + categorized.pki.length + categorized.database.length > 0 ? (
+          <div className="mt-5 flex flex-col gap-px">
+            {!narrow ? (
+              <GroupLabel>Engines</GroupLabel>
+            ) : (
+              <div className="mx-2 mb-2 h-px bg-hairline" />
+            )}
+            {categorized.transit.map((m) => (
+              <NavLink
+                key={`transit-${m.mount}`}
+                to="/engines/transit/$mount"
+                params={{ mount: m.mount }}
+                icon={<RefreshCw />}
+                label="Transit"
+                hint={m.mount}
+                active={pathname.startsWith(`/engines/transit/${m.mount}`)}
+                narrow={narrow}
+              />
+            ))}
+            {categorized.pki.map((m) => (
+              <NavLink
+                key={`pki-${m.mount}`}
+                to="/engines/pki/$mount"
+                params={{ mount: m.mount }}
+                icon={<Stamp />}
+                label="PKI"
+                hint={m.mount}
+                active={pathname.startsWith(`/engines/pki/${m.mount}`)}
+                narrow={narrow}
+              />
+            ))}
+            {categorized.database.map((m) => (
+              <NavLink
+                key={`db-${m.mount}`}
+                to="/engines/database/$mount"
+                params={{ mount: m.mount }}
+                icon={<Database />}
+                label="Database"
+                hint={m.mount}
+                active={pathname.startsWith(`/engines/database/${m.mount}`)}
+                narrow={narrow}
+              />
+            ))}
+          </div>
+        ) : null}
+
+        <div className="mt-5 flex flex-col gap-px">
+          {!narrow ? (
+            <GroupLabel>Organization</GroupLabel>
+          ) : (
+            <div className="mx-2 mb-2 h-px bg-hairline" />
+          )}
+          <NavLink
+            to="/access"
+            icon={<ShieldCheck />}
+            label="Access control"
+            active={pathname.startsWith('/access')}
+            narrow={narrow}
+          />
+        </div>
+      </nav>
+
+      {/* Footer */}
+      <div className="border-t border-hairline p-2">
+        <div className={cn('mb-1 flex items-center', narrow ? 'flex-col gap-1' : 'gap-0.5')}>
+          <NavButton
+            icon={<PanelLeft />}
+            label={collapsed ? 'Expand' : 'Collapse'}
+            narrow={narrow}
+            onClick={() => setCollapsed((c) => !c)}
+            className="hidden md:flex"
+          />
+          {!narrow ? <div className="flex-1" /> : null}
+          <Button
+            size="icon-sm"
+            variant="ghost"
+            onClick={() => setShortcutsOpen(true)}
+            aria-label="Keyboard shortcuts"
+            title="Keyboard shortcuts  ?"
+          >
+            <Keyboard />
           </Button>
         </div>
 
-        {/* Command Palette Trigger */}
-        <div className="px-3 pt-3 pb-2">
+        <DropdownMenu>
+          <DropdownMenuTrigger
+            className={cn(
+              'flex w-full cursor-pointer items-center gap-2.5 rounded-md p-1.5 text-left outline-none hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-accent/40',
+              narrow && 'justify-center',
+            )}
+            aria-label="Account menu"
+          >
+            <span className="flex size-7 shrink-0 items-center justify-center rounded-full bg-surface-hover text-xs font-medium text-fg">
+              {initials || 'T'}
+            </span>
+            {!narrow ? (
+              <>
+                <span className="flex min-w-0 flex-1 flex-col">
+                  <span className="truncate text-sm text-fg">{displayName}</span>
+                  <span className="truncate text-2xs text-fg-subtle">
+                    {isRoot ? 'root policy' : `${tokenInfo?.policies.length ?? 0} policies`}
+                    {' · '}
+                    <TokenTtl />
+                  </span>
+                </span>
+                <ChevronsUpDown className="size-4 shrink-0 text-fg-subtle" />
+              </>
+            ) : null}
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="start" className="w-56">
+            {tokenInfo?.renewable ? (
+              <DropdownMenuItem onClick={() => void renewNow()} disabled={isRenewing}>
+                <RefreshCw className={cn(isRenewing && 'animate-spin')} />
+                Renew token
+              </DropdownMenuItem>
+            ) : null}
+            <DropdownMenuItem onClick={toggleTheme}>
+              {theme === 'dark' ? <Sun /> : <Moon />}
+              {theme === 'dark' ? 'Light theme' : 'Dark theme'}
+            </DropdownMenuItem>
+            <DropdownMenuItem
+              onClick={() => window.open('/legacy-ui/', '_blank', 'noopener,noreferrer')}
+            >
+              <ExternalLink />
+              OpenBao legacy UI
+            </DropdownMenuItem>
+            <DropdownMenuSeparator />
+            <div className="flex items-center justify-between px-2 py-1.5 text-xs text-fg-subtle">
+              <span>Server</span>
+              <span className="flex items-center gap-1.5 font-mono">
+                <span
+                  className={cn(
+                    'size-1.5 rounded-full',
+                    healthQuery.data && !healthQuery.data.sealed ? 'bg-success' : 'bg-warning',
+                  )}
+                />
+                {healthQuery.data ? `v${healthQuery.data.version}` : '—'}
+              </span>
+            </div>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem destructive onClick={handleSignOut}>
+              <LogOut />
+              Sign out
+            </DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
+      </div>
+    </aside>
+  )
+
+  return (
+    <div className="flex h-dvh w-screen overflow-hidden bg-canvas text-fg">
+      {/* Desktop sidebar */}
+      <div className="hidden md:flex">{sidebar}</div>
+
+      {/* Mobile drawer */}
+      {mobileOpen ? (
+        <div className="fixed inset-0 z-40 flex md:hidden">
           <button
             type="button"
+            aria-label="Close navigation"
+            className="absolute inset-0 bg-black/50"
+            onClick={() => setMobileOpen(false)}
+          />
+          <div className="relative">{sidebar}</div>
+        </div>
+      ) : null}
+
+      <div className="flex min-w-0 flex-1 flex-col">
+        {/* Mobile top bar */}
+        <div className="flex h-12 shrink-0 items-center gap-2 border-b border-hairline px-3 md:hidden">
+          <Button
+            size="icon-sm"
+            variant="ghost"
+            onClick={() => setMobileOpen(true)}
+            aria-label="Open navigation"
+          >
+            <Menu />
+          </Button>
+          <BrandMark className="size-4" />
+          <span className="text-sm font-semibold">OpenBao</span>
+          <Button
+            size="icon-sm"
+            variant="ghost"
+            className="ml-auto"
             onClick={() => setCommandOpen(true)}
-            className={cn(
-              'flex w-full cursor-pointer items-center justify-between rounded-lg border border-hairline bg-canvas/70 px-2.5 py-1.5 text-xs text-fg-muted transition-colors hover:border-hairline-strong hover:text-fg',
-              collapsed && 'justify-center px-0',
-            )}
+            aria-label="Search"
           >
-            <span className="flex items-center gap-2">
-              <CommandIcon className="size-3.5 text-accent" />
-              {!collapsed ? <span>Quick Jump…</span> : null}
-            </span>
-            {!collapsed ? <Kbd>⌘K</Kbd> : null}
-          </button>
+            <Search />
+          </Button>
         </div>
 
-        {/* Navigation Sections */}
-        <div className="flex-1 space-y-5 overflow-y-auto px-2.5 py-2">
-          {/* Overview */}
-          <div className="space-y-0.5">
-            <SidebarLink
-              to="/"
-              active={pathname === '/'}
-              collapsed={collapsed}
-              icon={<LayoutDashboard className="size-4" />}
-              label="Control Plane"
-            />
-          </div>
+        <main className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto bg-canvas">
+          {children}
+        </main>
+      </div>
 
-          {/* KV Applications */}
-          <div className="space-y-1.5">
-            {!collapsed ? (
-              <div className="flex items-center justify-between px-2">
-                <span className="text-[10px] font-semibold tracking-wider text-fg-subtle uppercase">
-                  Applications
-                </span>
-                <div className="flex items-center gap-1">
-                  {categorized.kvV2.length > 1 ? (
-                    <Select
-                      value={activeKvMount}
-                      onValueChange={(val) => {
-                        if (val) setSelectedKvMount(val)
-                      }}
-                    >
-                      <SelectTrigger className="h-5.5 border-none bg-transparent px-1.5 font-mono text-[10px] text-fg-muted hover:bg-surface-elevated">
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent>
-                        {categorized.kvV2.map((m) => (
-                          <SelectItem key={m.mount} value={m.mount}>
-                            {m.mount}/
-                          </SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
-                  ) : null}
-                  <Button
-                    size="icon-sm"
-                    variant="ghost"
-                    className="size-5.5"
-                    onClick={() => {
-                      setNewAppMount(activeKvMount)
-                      setNewAppOpen(true)
-                    }}
-                    title="New Application"
-                  >
-                    <Plus className="size-3.5" />
-                  </Button>
-                </div>
-              </div>
-            ) : null}
-
-            <div className="space-y-0.5">
-              {activeMountApps.map((app) => {
-                const targetPath = `/apps/${activeKvMount}/${app}`
-                const active = pathname.startsWith(targetPath)
-                return (
-                  <Link
-                    key={app}
-                    to="/apps/$mount/$app"
-                    params={{ mount: activeKvMount, app }}
-                    className={cn(
-                      'group flex items-center justify-between rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors',
-                      active
-                        ? 'bg-accent-soft text-accent'
-                        : 'text-fg-muted hover:bg-surface-elevated hover:text-fg',
-                      collapsed && 'justify-center px-0',
-                    )}
-                    title={app}
-                  >
-                    <span className="flex min-w-0 items-center gap-2.5">
-                      <KeyRound
-                        className={cn(
-                          'size-3.5 shrink-0',
-                          active ? 'text-accent' : 'text-fg-subtle group-hover:text-fg-muted',
-                        )}
-                      />
-                      {!collapsed ? <span className="truncate">{app}</span> : null}
-                    </span>
-                    {!collapsed && active ? (
-                      <ChevronRight className="size-3 shrink-0 opacity-70" />
-                    ) : null}
-                  </Link>
-                )
-              })}
-
-              {categorized.kvV2.map((m) => (
-                <Link
-                  key={`browse-${m.mount}`}
-                  to="/kv/$mount/browse"
-                  params={{ mount: m.mount }}
-                  search={{ path: '' }}
-                  className={cn(
-                    'flex items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors',
-                    pathname.startsWith(`/kv/${m.mount}/browse`)
-                      ? 'bg-surface-elevated text-fg'
-                      : 'text-fg-subtle hover:bg-surface-elevated hover:text-fg-muted',
-                    collapsed && 'justify-center px-0',
-                  )}
-                  title={`KV Tree (${m.mount}/)`}
-                >
-                  <FolderTree className="size-3.5 shrink-0" />
-                  {!collapsed ? (
-                    <span className="truncate">
-                      KV Browser <span className="font-mono text-[10px]">({m.mount}/)</span>
-                    </span>
-                  ) : null}
-                </Link>
-              ))}
-            </div>
-          </div>
-
-          {/* Non-KV Secrets Engines */}
-          {categorized.transit.length > 0 ||
-          categorized.pki.length > 0 ||
-          categorized.database.length > 0 ? (
-            <div className="space-y-1.5">
-              {!collapsed ? (
-                <div className="px-2">
-                  <span className="text-[10px] font-semibold tracking-wider text-fg-subtle uppercase">
-                    Secrets Engines
-                  </span>
-                </div>
-              ) : null}
-              <div className="space-y-0.5">
-                {categorized.transit.map((m) => (
-                  <Link
-                    key={`transit-${m.mount}`}
-                    to="/engines/transit/$mount"
-                    params={{ mount: m.mount }}
-                    className={cn(
-                      'flex items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors',
-                      pathname.startsWith(`/engines/transit/${m.mount}`)
-                        ? 'bg-accent-soft text-accent'
-                        : 'text-fg-muted hover:bg-surface-elevated hover:text-fg',
-                      collapsed && 'justify-center px-0',
-                    )}
-                    title={`Transit (${m.mount}/)`}
-                  >
-                    <FileCode2 className="size-3.5 shrink-0 text-env-dev" />
-                    {!collapsed ? (
-                      <span className="truncate">
-                        Transit{' '}
-                        <span className="font-mono text-[10px] text-fg-subtle">{m.mount}/</span>
-                      </span>
-                    ) : null}
-                  </Link>
-                ))}
-                {categorized.pki.map((m) => (
-                  <Link
-                    key={`pki-${m.mount}`}
-                    to="/engines/pki/$mount"
-                    params={{ mount: m.mount }}
-                    className={cn(
-                      'flex items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors',
-                      pathname.startsWith(`/engines/pki/${m.mount}`)
-                        ? 'bg-accent-soft text-accent'
-                        : 'text-fg-muted hover:bg-surface-elevated hover:text-fg',
-                      collapsed && 'justify-center px-0',
-                    )}
-                    title={`PKI (${m.mount}/)`}
-                  >
-                    <Stamp className="size-3.5 shrink-0 text-env-staging" />
-                    {!collapsed ? (
-                      <span className="truncate">
-                        PKI <span className="font-mono text-[10px] text-fg-subtle">{m.mount}/</span>
-                      </span>
-                    ) : null}
-                  </Link>
-                ))}
-                {categorized.database.map((m) => (
-                  <Link
-                    key={`db-${m.mount}`}
-                    to="/engines/database/$mount"
-                    params={{ mount: m.mount }}
-                    className={cn(
-                      'flex items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors',
-                      pathname.startsWith(`/engines/database/${m.mount}`)
-                        ? 'bg-accent-soft text-accent'
-                        : 'text-fg-muted hover:bg-surface-elevated hover:text-fg',
-                      collapsed && 'justify-center px-0',
-                    )}
-                    title={`Database (${m.mount}/)`}
-                  >
-                    <Database className="size-3.5 shrink-0 text-accent" />
-                    {!collapsed ? (
-                      <span className="truncate">
-                        Database{' '}
-                        <span className="font-mono text-[10px] text-fg-subtle">{m.mount}/</span>
-                      </span>
-                    ) : null}
-                  </Link>
-                ))}
-              </div>
-            </div>
-          ) : null}
-
-          {/* Access & Admin */}
-          <div className="space-y-1.5">
-            {!collapsed ? (
-              <div className="px-2">
-                <span className="text-[10px] font-semibold tracking-wider text-fg-subtle uppercase">
-                  Governance
-                </span>
-              </div>
-            ) : null}
-            <SidebarLink
-              to="/access"
-              active={pathname.startsWith('/access')}
-              collapsed={collapsed}
-              icon={<ShieldCheck className="size-4 text-accent" />}
-              label="Access & Policies"
-            />
-          </div>
-        </div>
-
-        {/* Bottom Utility Dock */}
-        <div className="border-t border-hairline p-2.5">
-          {!collapsed && tokenInfo ? (
-            <div className="mb-2 rounded-xl border border-hairline bg-canvas/70 p-2.5">
-              <div className="flex items-center justify-between gap-2">
-                <span className="truncate font-mono text-[11px] font-medium text-fg">
-                  {tokenInfo.display_name || 'token'}
-                </span>
-                {tokenInfo.policies.includes('root') ? (
-                  <Badge variant="danger" className="text-[9px]">
-                    root
-                  </Badge>
-                ) : (
-                  <Badge variant="default" className="text-[9px]">
-                    {tokenInfo.policies.length} policies
-                  </Badge>
-                )}
-              </div>
-              <div className="mt-1.5 flex items-center justify-between text-[11px] text-fg-muted">
-                <TokenTtlCountdown />
-                {tokenInfo.renewable ? (
-                  <button
-                    type="button"
-                    onClick={() => void renewNow()}
-                    disabled={isRenewing}
-                    className="inline-flex cursor-pointer items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-medium text-accent hover:bg-accent-soft disabled:opacity-50"
-                  >
-                    <RefreshCw className={cn('size-2.5', isRenewing && 'animate-spin')} />
-                    Renew
-                  </button>
-                ) : null}
-              </div>
-            </div>
-          ) : null}
-
-          <div
-            className={cn('flex items-center gap-1', collapsed ? 'flex-col' : 'justify-between')}
-          >
-            <div className={cn('flex items-center gap-1', collapsed && 'flex-col')}>
-              <Button
-                size="icon-sm"
-                variant="ghost"
-                onClick={toggleTheme}
-                title={`Switch to ${theme === 'dark' ? 'light' : 'dark'} theme`}
-              >
-                {theme === 'dark' ? <Sun className="size-3.5" /> : <Moon className="size-3.5" />}
-              </Button>
-              <Button
-                size="icon-sm"
-                variant="ghost"
-                onClick={() => setShortcutsOpen(true)}
-                title="Keyboard Shortcuts (?)"
-              >
-                <Keyboard className="size-3.5" />
-              </Button>
-              <a
-                href="/legacy-ui/"
-                target="_blank"
-                rel="noreferrer"
-                title="Open Native OpenBao UI (/legacy-ui)"
-                className="inline-flex size-7 items-center justify-center rounded-md text-fg-muted transition-colors hover:bg-surface-elevated hover:text-fg"
-              >
-                <ExternalLink className="size-3.5" />
-              </a>
-            </div>
-            <Button
-              size={collapsed ? 'icon-sm' : 'sm'}
-              variant="ghost"
-              onClick={handleSignOut}
-              title="Sign Out & Clear Memory"
-              className="text-fg-muted hover:text-danger"
-            >
-              <LogOut className="size-3.5" />
-              {!collapsed ? <span className="text-xs">Sign Out</span> : null}
-            </Button>
-          </div>
-        </div>
-      </aside>
-
-      {/* Main Content */}
-      <main className="relative flex min-w-0 flex-1 flex-col overflow-hidden bg-canvas">
-        {children}
-      </main>
-
-      {/* Global Modals */}
       <CommandPalette
         open={commandOpen}
         onOpenChange={setCommandOpen}
@@ -539,109 +565,113 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
       <ShortcutsDialog open={shortcutsOpen} onOpenChange={setShortcutsOpen} />
 
-      <Dialog open={newAppOpen} onOpenChange={setNewAppOpen}>
-        <DialogContent className="max-w-md">
-          <DialogHeader>
-            <DialogTitle>Create KV v2 Application</DialogTitle>
-            <DialogDescription>
-              Initializes <code className="font-mono">{newAppMount}/&lt;app&gt;/&lt;env&gt;</code>{' '}
-              ready for the multi-environment secret matrix.
-            </DialogDescription>
-          </DialogHeader>
-          <form onSubmit={handleCreateApp} className="space-y-4">
-            <div className="space-y-1.5">
-              <Label htmlFor="new-app-mount">KV v2 Mount</Label>
-              <Select
-                value={newAppMount}
-                onValueChange={(v) => {
-                  if (v) setNewAppMount(v)
-                }}
-              >
-                <SelectTrigger id="new-app-mount">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {categorized.kvV2.map((m) => (
-                    <SelectItem key={m.mount} value={m.mount}>
-                      {m.mount}/
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
-            <div className="space-y-1.5">
-              <Label htmlFor="new-app-name">Application Name</Label>
-              <Input
-                id="new-app-name"
-                value={newAppName}
-                onChange={(e) => setNewAppName(e.target.value)}
-                placeholder="billing-worker"
-                className="font-mono"
-                autoFocus
-              />
-            </div>
-            <div className="space-y-1.5">
-              <Label htmlFor="new-app-env">Initial Environment</Label>
-              <Input
-                id="new-app-env"
-                value={newAppEnv}
-                onChange={(e) => setNewAppEnv(e.target.value)}
-                placeholder="development"
-                className="font-mono"
-              />
-            </div>
-            <DialogFooter>
-              <Button variant="outline" onClick={() => setNewAppOpen(false)}>
-                Cancel
-              </Button>
-              <Button type="submit" disabled={creatingApp}>
-                {creatingApp ? 'Creating…' : 'Create Application'}
-              </Button>
-            </DialogFooter>
-          </form>
-        </DialogContent>
-      </Dialog>
+      <NewApplicationDialog
+        open={newAppOpen}
+        onOpenChange={setNewAppOpen}
+        mounts={categorized.kvV2.map((m) => m.mount)}
+        defaultMount={activeKvMount}
+        existingApps={(m) => appsByMount.find((g) => g.mount === m)?.apps ?? []}
+      />
     </div>
   )
 }
 
-function TokenTtlCountdown() {
+function TokenTtl() {
   const { remainingSeconds } = useTokenLease({ tick: true })
   return (
-    <span className="flex items-center gap-1 font-mono tabular-nums">
-      <Clock className="size-3 text-fg-subtle" />
-      {remainingSeconds !== null ? formatDuration(remainingSeconds) : '∞ TTL'}
+    <span className="font-mono tabular-nums">
+      {remainingSeconds !== null ? formatDuration(remainingSeconds) : 'no expiry'}
     </span>
   )
 }
 
-function SidebarLink({
-  to,
-  active,
-  collapsed,
-  icon,
-  label,
-}: {
-  to: '/' | '/access'
-  active: boolean
-  collapsed: boolean
+function GroupLabel({ children }: { children: React.ReactNode }) {
+  return <div className="px-2 pb-1 text-xs font-medium text-fg-subtle">{children}</div>
+}
+
+const navItemClass =
+  'flex h-8 items-center gap-2.5 rounded-md px-2 text-sm transition-colors outline-none focus-visible:ring-2 focus-visible:ring-accent/40 [&_svg]:size-4 [&_svg]:shrink-0'
+
+interface NavLinkProps {
+  to: string
+  params?: Record<string, string>
+  search?: Record<string, string>
   icon: React.ReactNode
   label: string
-}) {
+  hint?: string
+  active: boolean
+  narrow: boolean
+  className?: string
+}
+
+function NavLink({
+  to,
+  params,
+  search,
+  icon,
+  label,
+  hint,
+  active,
+  narrow,
+  className,
+}: NavLinkProps) {
+  // Route-agnostic nav item: the router validates `to` at runtime; params/search are plain strings.
+  const linkProps = { to, params, search } as React.ComponentProps<typeof Link>
   return (
     <Link
-      to={to}
+      {...linkProps}
+      title={narrow ? label : undefined}
+      aria-current={active ? 'page' : undefined}
       className={cn(
-        'flex items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors',
+        navItemClass,
         active
-          ? 'bg-accent-soft text-accent'
-          : 'text-fg-muted hover:bg-surface-elevated hover:text-fg',
-        collapsed && 'justify-center px-0',
+          ? 'bg-surface-hover text-fg [&_svg]:text-fg'
+          : 'text-fg-muted hover:bg-surface-hover hover:text-fg [&_svg]:text-fg-subtle',
+        narrow && 'justify-center px-0',
+        className,
       )}
-      title={label}
     >
-      <span className="shrink-0">{icon}</span>
-      {!collapsed ? <span className="truncate">{label}</span> : null}
+      {icon}
+      {!narrow ? (
+        <>
+          <span className="flex-1 truncate">{label}</span>
+          {hint ? <span className="font-mono text-2xs text-fg-subtle">{hint}/</span> : null}
+        </>
+      ) : null}
     </Link>
   )
 }
+
+function NavButton({
+  icon,
+  label,
+  narrow,
+  onClick,
+  className,
+}: {
+  icon: React.ReactNode
+  label: string
+  narrow: boolean
+  onClick: () => void
+  className?: string
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      title={narrow ? label : undefined}
+      aria-label={label}
+      className={cn(
+        navItemClass,
+        'cursor-pointer text-fg-muted hover:bg-surface-hover hover:text-fg [&_svg]:text-fg-subtle',
+        narrow && 'w-full justify-center px-0',
+        className,
+      )}
+    >
+      {icon}
+      {!narrow ? <span className="truncate">{label}</span> : null}
+    </button>
+  )
+}
+
+export { Kbd }

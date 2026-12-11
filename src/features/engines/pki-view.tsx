@@ -1,21 +1,16 @@
 import { useMemo, useState } from 'react'
 import { useForm } from '@tanstack/react-form'
-import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { keepPreviousData, useQuery, useQueryClient, useQueries } from '@tanstack/react-query'
 import {
-  AlertTriangle,
   ArrowRight,
-  Ban,
   Check,
-  CheckCircle2,
-  Clock,
+  ChevronDown,
+  ChevronRight,
   Copy,
   Download,
   FileBadge,
   KeyRound,
   Search,
-  Settings2,
-  ShieldCheck,
-  Stamp,
 } from 'lucide-react'
 import { toast } from 'sonner'
 import { z } from 'zod'
@@ -29,8 +24,23 @@ import {
 } from '@/components/ui/alert-dialog'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { CodeBlock } from '@/components/ui/code-block'
+import {
+  Page,
+  PageHeader,
+  PageTabsList,
+  PageTabsTrigger,
+  PageTabsPanel,
+  PropertyList,
+  Section,
+  EmptyState,
+  TableShell,
+  Table,
+  THead,
+  Th,
+  Tr,
+  Td,
+} from '@/components/layout/page'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import {
@@ -41,14 +51,15 @@ import {
   SelectValue,
 } from '@/components/ui/select'
 import { Skeleton } from '@/components/ui/skeleton'
-import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import { Switch } from '@/components/ui/switch'
+import { Tabs } from '@/components/ui/tabs'
 import { useOpenBaoClient } from '@/features/auth/auth-store'
 import { OpenBaoError } from '@/lib/openbao/client'
 import { baoQueries, baoQueryKeys } from '@/lib/openbao/queries'
-import type { PkiIssuedCert, PkiRole } from '@/lib/openbao/schemas'
+import type { PkiCertRecord, PkiIssuedCert, PkiRole } from '@/lib/openbao/schemas'
 import { cn, copyToClipboard, formatDuration, normalizeMountPath } from '@/lib/utils'
 
-export type PkiTab = 'issue' | 'certs' | 'roles'
+export type PkiTab = 'certs' | 'issue' | 'roles' | 'ca'
 
 export interface PkiViewProps {
   mount: string
@@ -59,7 +70,7 @@ export interface PkiViewProps {
 }
 
 const issueCertSchema = z.object({
-  common_name: z.string().trim().min(1, 'Common Name (CN) is required'),
+  common_name: z.string().trim().min(1, 'Common name is required'),
   alt_names: z.string(),
   ip_sans: z.string(),
   ttl: z
@@ -67,7 +78,7 @@ const issueCertSchema = z.object({
     .trim()
     .refine(
       (v) => v === '' || /^\d+(s|m|h|d)?$/.test(v),
-      'Use a Go duration such as 24h, 72h, 30m, or seconds',
+      'Use a duration such as 24h, 72h, or 30m',
     ),
 })
 
@@ -80,13 +91,15 @@ function formatFieldError(err: unknown): string {
 }
 
 function isPkiTab(value: unknown): value is PkiTab {
-  return value === 'issue' || value === 'certs' || value === 'roles'
+  return value === 'certs' || value === 'issue' || value === 'roles' || value === 'ca'
 }
 
 function formatTtlValue(ttl: number | string | undefined): string {
-  if (ttl === undefined || ttl === null || ttl === '') return 'default'
+  if (ttl === undefined || ttl === null || ttl === '') return 'Default'
   if (typeof ttl === 'number') {
-    return ttl <= 0 ? 'default' : formatDuration(ttl)
+    if (ttl <= 0) return 'Default'
+    // formatDuration emits a trailing zero unit ("7d 0h"); drop it for TTLs.
+    return formatDuration(ttl).replace(/ 0[smhd]$/, '')
   }
   return ttl
 }
@@ -103,6 +116,207 @@ function downloadTextFile(filename: string, content: string): void {
   URL.revokeObjectURL(url)
 }
 
+function yesNo(value: boolean | undefined): string {
+  return value ? 'Yes' : 'No'
+}
+
+/* ---------------------------------------------------------- PEM/DER parse */
+
+/**
+ * Minimal X.509 reader for the fields the certificates table needs:
+ * subject CN and notAfter. The stored-cert API returns only the PEM, so
+ * these are read straight from the DER structure.
+ */
+interface DerElement {
+  tag: number
+  start: number
+  contentStart: number
+  end: number
+}
+
+function readDerElement(bytes: Uint8Array, offset: number): DerElement | null {
+  if (offset + 2 > bytes.length) return null
+  const tag = bytes[offset]
+  const lengthByte = bytes[offset + 1]
+  if (tag === undefined || lengthByte === undefined) return null
+  let length = lengthByte
+  let headerLen = 2
+  if (length & 0x80) {
+    const count = length & 0x7f
+    if (count === 0 || offset + 2 + count > bytes.length) return null
+    length = 0
+    for (let i = 0; i < count; i++) {
+      const byte = bytes[offset + 2 + i]
+      if (byte === undefined) return null
+      length = (length << 8) | byte
+    }
+    headerLen = 2 + count
+  }
+  const contentStart = offset + headerLen
+  const end = contentStart + length
+  if (end > bytes.length) return null
+  return { tag, start: offset, contentStart, end }
+}
+
+function parseDerTime(bytes: Uint8Array, element: DerElement): Date | null {
+  const text = new TextDecoder().decode(bytes.subarray(element.contentStart, element.end))
+  const match =
+    element.tag === 0x17
+      ? /^(\d{2})(\d{2})(\d{2})(\d{2})(\d{2})(\d{2})?/.exec(text)
+      : /^(\d{4})(\d{2})(\d{2})(\d{2})(\d{2})(\d{2})?/.exec(text)
+  if (!match) return null
+  const [, a, mo, d, h, mi, s] = match
+  if (element.tag === 0x17) {
+    const year = Number(a)
+    return new Date(
+      Date.UTC(
+        year < 50 ? 2000 + year : 1900 + year,
+        Number(mo) - 1,
+        Number(d),
+        Number(h),
+        Number(mi),
+        Number(s ?? 0),
+      ),
+    )
+  }
+  return new Date(
+    Date.UTC(Number(a), Number(mo) - 1, Number(d), Number(h), Number(mi), Number(s ?? 0)),
+  )
+}
+
+function decodeDerString(bytes: Uint8Array, element: DerElement): string {
+  const slice = bytes.subarray(element.contentStart, element.end)
+  if (element.tag === 0x1e) {
+    // BMPString (UTF-16BE)
+    let out = ''
+    for (let i = 0; i + 1 < slice.length; i += 2)
+      out += String.fromCharCode(((slice[i] ?? 0) << 8) | (slice[i + 1] ?? 0))
+    return out
+  }
+  return new TextDecoder().decode(slice)
+}
+
+function subjectCommonName(bytes: Uint8Array, subject: DerElement): string | undefined {
+  let offset = subject.contentStart
+  while (offset < subject.end) {
+    const rdn = readDerElement(bytes, offset)
+    if (!rdn) break
+    offset = rdn.end
+    if (rdn.tag !== 0x31) continue
+    let inner = rdn.contentStart
+    while (inner < rdn.end) {
+      const atv = readDerElement(bytes, inner)
+      if (!atv) break
+      inner = atv.end
+      if (atv.tag !== 0x30) continue
+      const oid = readDerElement(bytes, atv.contentStart)
+      if (!oid) continue
+      const value = readDerElement(bytes, oid.end)
+      if (!value) continue
+      const oidBytes = bytes.subarray(oid.contentStart, oid.end)
+      // CN OID 2.5.4.3 encodes as 55 04 03
+      if (
+        oidBytes.length === 3 &&
+        oidBytes[0] === 0x55 &&
+        oidBytes[1] === 0x04 &&
+        oidBytes[2] === 0x03
+      ) {
+        return decodeDerString(bytes, value)
+      }
+    }
+  }
+  return undefined
+}
+
+export interface ParsedCertSummary {
+  commonName?: string
+  notAfter?: Date
+}
+
+export function parseCertPem(pem: string): ParsedCertSummary {
+  const base64 = pem
+    .replace(/-----BEGIN CERTIFICATE-----/, '')
+    .replace(/-----END CERTIFICATE-----/, '')
+    .replace(/\s+/g, '')
+  let bytes: Uint8Array
+  try {
+    const binary = atob(base64)
+    bytes = new Uint8Array(binary.length)
+    for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i)
+  } catch {
+    return {}
+  }
+
+  const cert = readDerElement(bytes, 0)
+  if (!cert || cert.tag !== 0x30) return {}
+  const tbs = readDerElement(bytes, cert.contentStart)
+  if (!tbs || tbs.tag !== 0x30) return {}
+
+  let offset = tbs.contentStart
+  let element = readDerElement(bytes, offset)
+  if (!element) return {}
+  if (element.tag === 0xa0) {
+    // [0] version
+    offset = element.end
+    element = readDerElement(bytes, offset)
+    if (!element) return {}
+  }
+  // serialNumber, signature, issuer
+  for (let i = 0; i < 3; i++) {
+    offset = element.end
+    const next = readDerElement(bytes, offset)
+    if (!next) return {}
+    element = next
+  }
+  // validity { notBefore, notAfter }
+  const validity = element
+  const notBefore = readDerElement(bytes, validity.contentStart)
+  const notAfterEl = notBefore ? readDerElement(bytes, notBefore.end) : null
+  const notAfter = notAfterEl ? (parseDerTime(bytes, notAfterEl) ?? undefined) : undefined
+
+  const subjectEl = notAfterEl ? readDerElement(bytes, notAfterEl.end) : null
+  const commonName = subjectEl ? subjectCommonName(bytes, subjectEl) : undefined
+
+  return { commonName, notAfter: notAfter ?? undefined }
+}
+
+/** Serials run ~59 chars; keep both ends visible so rows stay scannable. */
+function middleTruncate(value: string, max = 24): string {
+  if (value.length <= max) return value
+  const head = Math.ceil((max - 1) / 2)
+  const tail = max - 1 - head
+  return `${value.slice(0, head)}…${value.slice(value.length - tail)}`
+}
+
+function relativeExpiry(notAfter: Date, nowMs: number): string {
+  const diffMs = notAfter.getTime() - nowMs
+  const absSeconds = Math.abs(Math.floor(diffMs / 1000))
+  const days = Math.floor(absSeconds / 86400)
+  const hours = Math.floor((absSeconds % 86400) / 3600)
+  const label =
+    days >= 365
+      ? `${Math.floor(days / 365)}y`
+      : days >= 30
+        ? `${Math.floor(days / 30)}mo`
+        : days >= 1
+          ? `${days}d`
+          : hours >= 1
+            ? `${hours}h`
+            : `${Math.max(0, Math.floor(absSeconds / 60))}m`
+  return diffMs < 0 ? `Expired ${label} ago` : `Expires in ${label}`
+}
+
+function expiryTone(notAfter: Date, nowMs: number): string {
+  const diffMs = notAfter.getTime() - nowMs
+  // Red only when expiry (or time already) is under an hour away; amber
+  // for the final day. Everything further out stays muted.
+  if (diffMs < 60 * 60 * 1000) return 'text-danger'
+  if (diffMs < 24 * 60 * 60 * 1000) return 'text-warning'
+  return 'text-fg-muted'
+}
+
+/* ------------------------------------------------------------------- view */
+
 export function PkiView({
   mount,
   activeTab,
@@ -113,94 +327,500 @@ export function PkiView({
   const cleanMount = normalizeMountPath(mount)
 
   return (
-    <div className="flex-1 overflow-y-auto">
-      <div className="mx-auto max-w-7xl space-y-6 p-6 lg:p-8">
-        {/* Header */}
-        <div className="flex flex-wrap items-end justify-between gap-4 border-b border-hairline pb-5">
-          <div>
-            <div className="mb-1.5 flex items-center gap-2">
-              <Badge variant="warning">PKI Engine</Badge>
-              <Badge variant="outline" className="font-mono text-[10px]">
-                {cleanMount}/
-              </Badge>
-            </div>
-            <h1 className="text-2xl font-semibold tracking-tight text-fg">
-              PKI Certificate Authority
-            </h1>
-            <p className="mt-1 text-xs text-fg-muted">
-              Issue short-lived X.509 leaf certificates, inspect issued chains &amp; revocation
-              status, and audit PKI role constraints.
-            </p>
-          </div>
-        </div>
+    <Page>
+      <PageHeader context={`${cleanMount} /`} title="PKI" />
+      <Tabs
+        value={activeTab}
+        onValueChange={(next) => {
+          if (isPkiTab(next))
+            onSearchChange({ tab: next, role: selectedRole, serial: selectedSerial })
+        }}
+      >
+        <PageTabsList>
+          <PageTabsTrigger value="certs">Certificates</PageTabsTrigger>
+          <PageTabsTrigger value="issue">Issue</PageTabsTrigger>
+          <PageTabsTrigger value="roles">Roles</PageTabsTrigger>
+          <PageTabsTrigger value="ca">CA</PageTabsTrigger>
+        </PageTabsList>
 
-        <Tabs
-          value={activeTab}
-          onValueChange={(next) => {
-            if (isPkiTab(next)) {
-              onSearchChange({ tab: next, role: selectedRole, serial: selectedSerial })
+        <PageTabsPanel value="certs">
+          <CertsTab
+            mount={cleanMount}
+            selectedSerial={selectedSerial}
+            onSelectSerial={(serial) =>
+              onSearchChange({ tab: 'certs', role: selectedRole, serial })
             }
-          }}
-        >
-          <TabsList className="flex w-full flex-wrap sm:w-fit">
-            <TabsTrigger value="issue">
-              <Stamp className="size-3.5" />
-              Issue Certificate
-            </TabsTrigger>
-            <TabsTrigger value="certs">
-              <FileBadge className="size-3.5" />
-              Issued Certificates
-            </TabsTrigger>
-            <TabsTrigger value="roles">
-              <Settings2 className="size-3.5" />
-              PKI Roles
-            </TabsTrigger>
-          </TabsList>
+          />
+        </PageTabsPanel>
 
-          <TabsContent value="issue">
-            <IssueTab
-              mount={cleanMount}
-              selectedRole={selectedRole}
-              onSelectRole={(role) =>
-                onSearchChange({ tab: 'issue', role, serial: selectedSerial })
-              }
-              onInspectSerial={(serial) =>
-                onSearchChange({ tab: 'certs', role: selectedRole, serial })
-              }
-            />
-          </TabsContent>
+        <PageTabsPanel value="issue">
+          <IssueTab
+            mount={cleanMount}
+            selectedRole={selectedRole}
+            onSelectRole={(role) => onSearchChange({ tab: 'issue', role, serial: selectedSerial })}
+            onInspectSerial={(serial) =>
+              onSearchChange({ tab: 'certs', role: selectedRole, serial })
+            }
+          />
+        </PageTabsPanel>
 
-          <TabsContent value="certs">
-            <CertsTab
-              mount={cleanMount}
-              selectedSerial={selectedSerial}
-              onSelectSerial={(serial) =>
-                onSearchChange({ tab: 'certs', role: selectedRole, serial })
-              }
-            />
-          </TabsContent>
+        <PageTabsPanel value="roles">
+          <RolesTab
+            mount={cleanMount}
+            onIssueWithRole={(role) =>
+              onSearchChange({ tab: 'issue', role, serial: selectedSerial })
+            }
+          />
+        </PageTabsPanel>
 
-          <TabsContent value="roles">
-            <RolesTab
-              mount={cleanMount}
-              selectedRole={selectedRole}
-              onSelectRole={(role) =>
-                onSearchChange({ tab: 'roles', role, serial: selectedSerial })
-              }
-              onIssueWithRole={(role) =>
-                onSearchChange({ tab: 'issue', role, serial: selectedSerial })
-              }
-            />
-          </TabsContent>
-        </Tabs>
+        <PageTabsPanel value="ca">
+          <CaTab mount={cleanMount} />
+        </PageTabsPanel>
+      </Tabs>
+    </Page>
+  )
+}
+
+/* ---------------------------------------------------------- certificates */
+
+function CertsTab({
+  mount,
+  selectedSerial,
+  onSelectSerial,
+}: {
+  mount: string
+  selectedSerial?: string
+  onSelectSerial: (serial?: string) => void
+}) {
+  const client = useOpenBaoClient()
+  const queryClient = useQueryClient()
+
+  const [serialFilter, setSerialFilter] = useState('')
+  const [showExpired, setShowExpired] = useState(false)
+  const [expandedSerial, setExpandedSerial] = useState<string | undefined>(selectedSerial)
+  const [revokeSerial, setRevokeSerial] = useState<string | undefined>(undefined)
+  const [revoking, setRevoking] = useState(false)
+
+  const certsQuery = useQuery(baoQueries.pkiCerts(client, mount))
+  const serials = useMemo(
+    () => [...(certsQuery.data ?? [])].sort((a, b) => a.localeCompare(b)),
+    [certsQuery.data],
+  )
+
+  const certQueries = useQueries({
+    queries: serials.map((serial) => baoQueries.pkiCert(client, mount, serial)),
+  })
+  const recordBySerial = useMemo(() => {
+    const map = new Map<string, PkiCertRecord>()
+    serials.forEach((serial, i) => {
+      const data = certQueries[i]?.data
+      if (data) map.set(serial, data)
+    })
+    return map
+  }, [serials, certQueries])
+
+  const summaryBySerial = useMemo(() => {
+    const map = new Map<string, ParsedCertSummary>()
+    for (const [serial, record] of recordBySerial) map.set(serial, parseCertPem(record.certificate))
+    return map
+  }, [recordBySerial])
+
+  const [nowMs] = useState(() => Date.now())
+
+  const isExpired = (serial: string) => {
+    const notAfter = summaryBySerial.get(serial)?.notAfter
+    return notAfter !== undefined && notAfter.getTime() < nowMs
+  }
+
+  const filteredSerials = useMemo(() => {
+    const q = serialFilter.trim().toLowerCase()
+    if (!q) return serials
+    return serials.filter((serial) => {
+      if (serial.toLowerCase().includes(q)) return true
+      const summary = summaryBySerial.get(serial)
+      return summary?.commonName?.toLowerCase().includes(q) ?? false
+    })
+  }, [serials, serialFilter, summaryBySerial])
+
+  const expiredFilteredCount = useMemo(
+    () => filteredSerials.filter((serial) => isExpired(serial)).length,
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [filteredSerials, summaryBySerial, nowMs],
+  )
+  // Soonest expiry first (unknown expiry last), so renewal-urgent certs lead.
+  const byExpiry = (a: string, b: string) => {
+    const ta = summaryBySerial.get(a)?.notAfter?.getTime()
+    const tb = summaryBySerial.get(b)?.notAfter?.getTime()
+    if (ta === undefined && tb === undefined) return a.localeCompare(b)
+    if (ta === undefined) return 1
+    if (tb === undefined) return -1
+    return ta - tb || a.localeCompare(b)
+  }
+  const visibleSerials = (
+    showExpired ? filteredSerials : filteredSerials.filter((serial) => !isExpired(serial))
+  ).toSorted(byExpiry)
+  const anyRevoked = [...recordBySerial.values()].some((record) => record.revocation_time > 0)
+  const showStatus = anyRevoked || recordBySerial.size < serials.length
+  const certColSpan = showStatus ? 5 : 4
+  const effectiveExpanded =
+    expandedSerial && serials.includes(expandedSerial) ? expandedSerial : undefined
+
+  async function handleRevoke() {
+    if (!revokeSerial || revoking) return
+    setRevoking(true)
+    try {
+      await client.revokePkiCert(mount, revokeSerial)
+      toast.success(`Revoked certificate ${revokeSerial}`)
+      await queryClient.invalidateQueries({
+        queryKey: baoQueryKeys.pkiCert(mount, revokeSerial),
+      })
+      setRevokeSerial(undefined)
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Failed to revoke certificate')
+    } finally {
+      setRevoking(false)
+    }
+  }
+
+  if (certsQuery.isPending) {
+    return (
+      <div className="overflow-x-auto">
+        <TableShell className="min-w-[640px]">
+          <Table>
+            <THead>
+              <Tr>
+                <Th>Serial</Th>
+                <Th>Common name</Th>
+                <Th>Expires</Th>
+                <Th>Status</Th>
+              </Tr>
+            </THead>
+            <tbody>
+              {[0, 1, 2, 3, 4].map((i) => (
+                <Tr key={i}>
+                  <Td>
+                    <Skeleton className="h-4 w-44" />
+                  </Td>
+                  <Td>
+                    <Skeleton className="h-4 w-36" />
+                  </Td>
+                  <Td>
+                    <Skeleton className="h-4 w-24" />
+                  </Td>
+                  <Td>
+                    <Skeleton className="h-4 w-10" />
+                  </Td>
+                </Tr>
+              ))}
+            </tbody>
+          </Table>
+        </TableShell>
       </div>
+    )
+  }
+
+  if (certsQuery.isError) {
+    return (
+      <div className="space-y-2">
+        <p className="text-sm text-danger" role="alert">
+          {certsQuery.error instanceof OpenBaoError && certsQuery.error.isPermissionDenied
+            ? `Permission denied listing ${mount}/certs. Check this token’s policies.`
+            : certsQuery.error instanceof Error
+              ? certsQuery.error.message
+              : 'Failed to list certificates'}
+        </p>
+        <Button variant="secondary" size="sm" onClick={() => void certsQuery.refetch()}>
+          Retry
+        </Button>
+      </div>
+    )
+  }
+
+  if (serials.length === 0) {
+    return (
+      <EmptyState
+        icon={<FileBadge />}
+        title="No certificates"
+        description="Certificates issued by this mount will appear here."
+      />
+    )
+  }
+
+  return (
+    <div className="space-y-3">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        {serials.length >= 8 ? (
+          <div className="relative w-full sm:w-64">
+            <Search className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-fg-subtle" />
+            <Input
+              value={serialFilter}
+              onChange={(e) => setSerialFilter(e.target.value)}
+              placeholder="Filter by serial or name"
+              aria-label="Filter certificates"
+              className="pl-8"
+            />
+          </div>
+        ) : (
+          <span />
+        )}
+        <div className="flex items-center gap-2">
+          <Label htmlFor="pki-show-expired" className="cursor-pointer">
+            Show expired
+          </Label>
+          {expiredFilteredCount > 0 ? (
+            <span className="font-mono text-xs text-fg-subtle tabular-nums">
+              {expiredFilteredCount}
+            </span>
+          ) : null}
+          <Switch
+            id="pki-show-expired"
+            size="sm"
+            checked={showExpired}
+            onCheckedChange={(checked) => setShowExpired(Boolean(checked))}
+          />
+        </div>
+      </div>
+
+      <div className="overflow-x-auto">
+        <TableShell className="min-w-[640px]">
+          <Table>
+            <THead>
+              <Tr>
+                <Th className="w-8" aria-label="Expand" />
+                <Th className="w-60">Serial</Th>
+                <Th>Common name</Th>
+                <Th>Expires</Th>
+                {showStatus ? <Th>Status</Th> : null}
+              </Tr>
+            </THead>
+            <tbody>
+              {filteredSerials.length === 0 ? (
+                <Tr>
+                  <Td colSpan={certColSpan} className="py-6 text-center text-sm text-fg-subtle">
+                    No certificates match “{serialFilter.trim()}”
+                  </Td>
+                </Tr>
+              ) : visibleSerials.length === 0 ? (
+                <Tr>
+                  <Td colSpan={certColSpan} className="py-6 text-center text-sm text-fg-subtle">
+                    All {filteredSerials.length}{' '}
+                    {filteredSerials.length === 1 ? 'certificate is' : 'certificates are'} expired.
+                    Turn on “Show expired” to list them.
+                  </Td>
+                </Tr>
+              ) : (
+                visibleSerials.map((serial) => {
+                  const record = recordBySerial.get(serial)
+                  const summary = summaryBySerial.get(serial)
+                  const revoked = (record?.revocation_time ?? 0) > 0
+                  const expanded = serial === effectiveExpanded
+                  const notAfter = summary?.notAfter
+                  return (
+                    <CertRowFragmentKey key={serial}>
+                      <Tr
+                        interactive={expanded ? false : true}
+                        className={expanded ? 'bg-surface-hover' : undefined}
+                      >
+                        <Td className="pr-0">
+                          <button
+                            type="button"
+                            aria-expanded={expanded}
+                            aria-label={expanded ? `Collapse ${serial}` : `Expand ${serial}`}
+                            onClick={() => {
+                              const next = expanded ? undefined : serial
+                              setExpandedSerial(next)
+                              onSelectSerial(next)
+                            }}
+                            className="flex size-6 cursor-pointer items-center justify-center rounded-sm text-fg-subtle outline-none hover:text-fg focus-visible:ring-2 focus-visible:ring-accent/40"
+                          >
+                            {expanded ? (
+                              <ChevronDown className="size-4" />
+                            ) : (
+                              <ChevronRight className="size-4" />
+                            )}
+                          </button>
+                        </Td>
+                        <Td
+                          className={cn(
+                            'font-mono text-xs',
+                            expanded ? 'break-all' : 'w-60 max-w-60',
+                          )}
+                          title={serial}
+                        >
+                          {expanded ? (
+                            serial
+                          ) : (
+                            <span className="block truncate">{middleTruncate(serial)}</span>
+                          )}
+                        </Td>
+                        <Td className="font-mono text-xs">
+                          {record ? (
+                            (summary?.commonName ?? '—')
+                          ) : (
+                            <Skeleton className="h-4 w-32" />
+                          )}
+                        </Td>
+                        <Td>
+                          {!record ? (
+                            <Skeleton className="h-4 w-20" />
+                          ) : notAfter ? (
+                            <span
+                              className={cn(
+                                'text-xs whitespace-nowrap',
+                                expiryTone(notAfter, nowMs),
+                              )}
+                              title={notAfter.toLocaleString()}
+                            >
+                              {relativeExpiry(notAfter, nowMs)}
+                            </span>
+                          ) : (
+                            <span className="text-xs text-fg-subtle">—</span>
+                          )}
+                        </Td>
+                        {showStatus ? (
+                          <Td>
+                            {record ? (
+                              revoked ? (
+                                <Badge variant="danger">Revoked</Badge>
+                              ) : (
+                                <span className="text-xs text-fg-subtle">—</span>
+                              )
+                            ) : (
+                              <Skeleton className="h-4 w-10" />
+                            )}
+                          </Td>
+                        ) : null}
+                      </Tr>
+                      {expanded ? (
+                        <Tr className="bg-surface">
+                          <Td colSpan={certColSpan} className="px-4 py-4">
+                            <CertExpanded
+                              mount={mount}
+                              serial={serial}
+                              record={record}
+                              summary={summary}
+                              onRevoke={() => setRevokeSerial(serial)}
+                            />
+                          </Td>
+                        </Tr>
+                      ) : null}
+                    </CertRowFragmentKey>
+                  )
+                })
+              )}
+            </tbody>
+          </Table>
+        </TableShell>
+      </div>
+
+      <AlertDialog
+        open={revokeSerial !== undefined}
+        onOpenChange={(open) => {
+          if (!open) setRevokeSerial(undefined)
+        }}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Revoke this certificate?</AlertDialogTitle>
+            <AlertDialogDescription>
+              Serial <span className="font-mono text-fg">{revokeSerial}</span> will be added to the
+              CRL. Revocation cannot be undone.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <Button
+              variant="outline"
+              onClick={() => setRevokeSerial(undefined)}
+              disabled={revoking}
+            >
+              Cancel
+            </Button>
+            <Button variant="destructive" onClick={() => void handleRevoke()} disabled={revoking}>
+              {revoking ? 'Revoking…' : 'Revoke certificate'}
+            </Button>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </div>
   )
 }
 
-// ---------------------------------------------------------------------------
-// Tab 1: Issue Certificate
-// ---------------------------------------------------------------------------
+function CertRowFragmentKey({ children }: { children: React.ReactNode }) {
+  return <>{children}</>
+}
+
+function CertExpanded({
+  serial,
+  record,
+  summary,
+  onRevoke,
+}: {
+  mount: string
+  serial: string
+  record?: PkiCertRecord
+  summary?: ParsedCertSummary
+  onRevoke: () => void
+}) {
+  const revoked = (record?.revocation_time ?? 0) > 0
+  const revokedAt = record?.revocation_time_rfc3339
+    ? new Date(record.revocation_time_rfc3339)
+    : record && record.revocation_time > 0
+      ? new Date(record.revocation_time * 1000)
+      : undefined
+
+  if (!record) {
+    return (
+      <div className="space-y-2">
+        <Skeleton className="h-4 w-56" />
+        <Skeleton className="h-40 w-full" />
+      </div>
+    )
+  }
+
+  return (
+    <div className="space-y-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <p className="min-w-0 text-sm text-fg-muted">
+          <span className="font-mono text-xs break-all text-fg-subtle" title={serial}>
+            {serial}
+          </span>
+          {summary?.commonName ? (
+            <span className="ml-2 font-mono text-fg">{summary.commonName}</span>
+          ) : null}
+          {summary?.notAfter ? (
+            <span className="ml-2">Expires {summary.notAfter.toLocaleString()}</span>
+          ) : null}
+          {revokedAt ? <span className="ml-2">Revoked {revokedAt.toLocaleString()}</span> : null}
+          {record.issuer_id ? (
+            <span className="ml-2 font-mono text-xs text-fg-subtle" title={record.issuer_id}>
+              issuer {record.issuer_id.slice(0, 8)}…
+            </span>
+          ) : null}
+        </p>
+        <div className="flex items-center gap-2">
+          <Button
+            size="sm"
+            variant="secondary"
+            onClick={() => downloadTextFile(`${serial.replace(/:/g, '-')}.crt`, record.certificate)}
+          >
+            <Download />
+            Download .crt
+          </Button>
+          <Button size="sm" variant="destructive" disabled={revoked} onClick={onRevoke}>
+            {revoked ? 'Revoked' : 'Revoke'}
+          </Button>
+        </div>
+      </div>
+      <CodeBlock
+        value={record.certificate}
+        label={`${serial}.crt`}
+        maxHeightClass="max-h-[420px]"
+      />
+    </div>
+  )
+}
+
+/* ------------------------------------------------------------------ issue */
 
 function IssueTab({
   mount,
@@ -225,7 +845,7 @@ function IssueTab({
 
   const roleDetailQuery = useQuery({
     ...baoQueries.pkiRole(client, mount, effectiveRole),
-    enabled: Boolean(effectiveRole),
+    placeholderData: keepPreviousData,
   })
 
   const [issued, setIssued] = useState<{ cert: PkiIssuedCert; role: string; cn: string } | null>(
@@ -235,18 +855,11 @@ function IssueTab({
   const [copiedSerial, setCopiedSerial] = useState(false)
 
   const form = useForm({
-    defaultValues: {
-      common_name: '',
-      alt_names: '',
-      ip_sans: '',
-      ttl: '',
-    },
-    validators: {
-      onChange: issueCertSchema,
-    },
+    defaultValues: { common_name: '', alt_names: '', ip_sans: '', ttl: '' },
+    validators: { onChange: issueCertSchema },
     onSubmit: async ({ value }) => {
       if (!effectiveRole) {
-        toast.error('Select a PKI role first')
+        setIssueError('Select a role first.')
         return
       }
       setIssueError(null)
@@ -263,32 +876,28 @@ function IssueTab({
         await queryClient.invalidateQueries({ queryKey: baoQueryKeys.pkiCerts(mount) })
         toast.success(`Issued certificate for ${value.common_name.trim()}`)
       } catch (err) {
-        const msg = err instanceof Error ? err.message : 'Failed to issue certificate'
-        setIssueError(msg)
-        toast.error(msg)
+        setIssueError(err instanceof Error ? err.message : 'Failed to issue certificate')
       }
     },
   })
 
   async function handleCopySerial(serial: string) {
-    const ok = await copyToClipboard(serial)
-    if (!ok) {
+    if (!(await copyToClipboard(serial))) {
       toast.error('Clipboard access denied by browser')
       return
     }
     setCopiedSerial(true)
-    toast.success('Copied serial number')
     window.setTimeout(() => setCopiedSerial(false), 1600)
   }
 
   const suggestedDomain = roleDetailQuery.data?.allowed_domains[0]
   const cnPlaceholder = suggestedDomain ? `service.${suggestedDomain}` : 'api.internal.local'
+  const role = roleDetailQuery.data
 
   const caChainPem = useMemo(() => {
     if (!issued) return ''
-    if (issued.cert.ca_chain && issued.cert.ca_chain.length > 0) {
+    if (issued.cert.ca_chain && issued.cert.ca_chain.length > 0)
       return issued.cert.ca_chain.join('\n')
-    }
     return issued.cert.issuing_ca ?? ''
   }, [issued])
 
@@ -296,30 +905,33 @@ function IssueTab({
     ? issued.cn.replace(/[^a-zA-Z0-9._-]/g, '_') || issued.cert.serial_number.replace(/:/g, '-')
     : 'certificate'
 
+  function downloadBundle() {
+    if (!issued) return
+    const parts = [issued.cert.certificate]
+    if (issued.cert.private_key) parts.push(issued.cert.private_key)
+    if (caChainPem) parts.push(caChainPem)
+    downloadTextFile(`${safeFileStem}-bundle.pem`, parts.join('\n'))
+  }
+
   return (
-    <div className="grid gap-5 lg:grid-cols-12">
-      {/* Issuance Form */}
-      <Card className="lg:col-span-5">
-        <CardHeader>
-          <CardTitle className="flex items-center gap-2">
-            <Stamp className="size-4 text-env-staging" />
-            Issue Leaf Certificate
-          </CardTitle>
-          <CardDescription>
-            Generates a new keypair &amp; X.509 certificate via{' '}
-            <code className="font-mono">POST /{mount}/issue/&lt;role&gt;</code>.
-          </CardDescription>
-        </CardHeader>
-        <CardContent className="space-y-4">
-          {/* Role Picker */}
+    <div className="grid items-start gap-8 lg:grid-cols-2">
+      <Section title="Issue certificate" className="min-w-0">
+        <div className="space-y-4">
           <div className="space-y-1.5">
-            <Label htmlFor="pki-role-select">PKI Role</Label>
-            {rolesQuery.isLoading ? (
-              <Skeleton className="h-9 w-full rounded-lg" />
+            <Label htmlFor="pki-role-select">Role</Label>
+            {rolesQuery.isPending ? (
+              <Skeleton className="h-8 w-full" />
+            ) : rolesQuery.isError ? (
+              <p className="text-sm text-danger" role="alert">
+                {rolesQuery.error instanceof Error
+                  ? rolesQuery.error.message
+                  : 'Failed to list roles'}
+              </p>
             ) : roles.length === 0 ? (
-              <div className="rounded-lg border border-warning/35 bg-warning/10 px-3 py-2 text-xs text-warning">
-                No PKI roles found under <code className="font-mono">{mount}/roles</code>.
-              </div>
+              <p className="text-sm text-warning">
+                No roles under <span className="font-mono">{mount}/roles</span>. Create a role
+                before issuing.
+              </p>
             ) : (
               <Select
                 value={effectiveRole}
@@ -327,41 +939,38 @@ function IssueTab({
                   if (v) onSelectRole(v)
                 }}
               >
-                <SelectTrigger id="pki-role-select" className="font-mono text-xs">
-                  <SelectValue placeholder="Select role…" />
+                <SelectTrigger id="pki-role-select" className="font-mono">
+                  <SelectValue placeholder="Select role" />
                 </SelectTrigger>
                 <SelectContent>
                   {roles.map((r) => (
-                    <SelectItem key={r} value={r} className="font-mono text-xs">
+                    <SelectItem key={r} value={r} className="font-mono">
                       {r}
                     </SelectItem>
                   ))}
                 </SelectContent>
               </Select>
             )}
+            {role ? (
+              <p className="text-xs text-fg-subtle">
+                <span className="font-mono">{role.key_type || 'rsa'}</span>
+                {' · '}
+                {role.key_bits ?? 2048}-bit
+                {' · max '}
+                {formatTtlValue(role.max_ttl)}
+                {role.allowed_domains.length > 0 ? (
+                  <>
+                    {' · '}
+                    <span className="font-mono text-xs">
+                      {role.allowed_domains
+                        .map((d) => (role.allow_subdomains ? `*.${d}` : d))
+                        .join(', ')}
+                    </span>
+                  </>
+                ) : null}
+              </p>
+            ) : null}
           </div>
-
-          {/* Role Constraints Summary */}
-          {roleDetailQuery.data ? (
-            <div className="rounded-lg border border-hairline bg-canvas/60 p-3 text-[11px] text-fg-muted">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="font-medium text-fg">Role Policy</span>
-                <span className="font-mono text-[10px] text-fg-subtle">
-                  {roleDetailQuery.data.key_type || 'rsa'} · {roleDetailQuery.data.key_bits ?? 2048}
-                  -bit · max {formatTtlValue(roleDetailQuery.data.max_ttl)}
-                </span>
-              </div>
-              {roleDetailQuery.data.allowed_domains.length > 0 ? (
-                <div className="mt-2 flex flex-wrap gap-1">
-                  {roleDetailQuery.data.allowed_domains.map((domain) => (
-                    <Badge key={domain} variant="outline" className="font-mono text-[10px]">
-                      {roleDetailQuery.data.allow_subdomains ? `*.${domain}` : domain}
-                    </Badge>
-                  ))}
-                </div>
-              ) : null}
-            </div>
-          ) : null}
 
           <form
             onSubmit={(e) => {
@@ -369,7 +978,7 @@ function IssueTab({
               e.stopPropagation()
               void form.handleSubmit()
             }}
-            className="space-y-3.5"
+            className="space-y-4"
           >
             <form.Field
               name="common_name"
@@ -379,54 +988,54 @@ function IssueTab({
                 const err = field.state.meta.errors[0]
                 return (
                   <div className="space-y-1.5">
-                    <Label htmlFor="pki-cn">Common Name (CN)</Label>
+                    <Label htmlFor="pki-cn">Common name</Label>
                     <Input
                       id="pki-cn"
                       value={field.state.value}
                       onBlur={field.handleBlur}
                       onChange={(e) => field.handleChange(e.target.value)}
                       placeholder={cnPlaceholder}
-                      className="font-mono text-xs"
+                      className="font-mono"
                     />
                     {field.state.meta.isTouched && err ? (
-                      <p className="text-[11px] text-danger">{formatFieldError(err)}</p>
+                      <p className="text-xs text-danger">{formatFieldError(err)}</p>
                     ) : null}
                   </div>
                 )
               }}
             </form.Field>
 
-            <form.Field name="alt_names" validators={{ onChange: issueCertSchema.shape.alt_names }}>
+            <form.Field name="alt_names">
               {(field) => (
                 <div className="space-y-1.5">
-                  <Label htmlFor="pki-alt">
-                    DNS SANs / Alt Names <span className="text-fg-subtle">(comma-separated)</span>
+                  <Label htmlFor="pki-alt-names">
+                    DNS SANs <span className="text-fg-subtle">(comma-separated, optional)</span>
                   </Label>
                   <Input
-                    id="pki-alt"
+                    id="pki-alt-names"
                     value={field.state.value}
                     onBlur={field.handleBlur}
                     onChange={(e) => field.handleChange(e.target.value)}
-                    placeholder="payments-1.internal.local,payments-2.internal.local"
-                    className="font-mono text-xs"
+                    placeholder="payments-1.internal.local, payments-2.internal.local"
+                    className="font-mono"
                   />
                 </div>
               )}
             </form.Field>
 
-            <form.Field name="ip_sans" validators={{ onChange: issueCertSchema.shape.ip_sans }}>
+            <form.Field name="ip_sans">
               {(field) => (
                 <div className="space-y-1.5">
-                  <Label htmlFor="pki-ips">
-                    IP SANs <span className="text-fg-subtle">(comma-separated)</span>
+                  <Label htmlFor="pki-ip-sans">
+                    IP SANs <span className="text-fg-subtle">(comma-separated, optional)</span>
                   </Label>
                   <Input
-                    id="pki-ips"
+                    id="pki-ip-sans"
                     value={field.state.value}
                     onBlur={field.handleBlur}
                     onChange={(e) => field.handleChange(e.target.value)}
-                    placeholder="127.0.0.1,10.0.0.12"
-                    className="font-mono text-xs"
+                    placeholder="127.0.0.1, 10.0.0.12"
+                    className="font-mono"
                   />
                 </div>
               )}
@@ -440,7 +1049,7 @@ function IssueTab({
                     <Label htmlFor="pki-ttl">
                       TTL{' '}
                       <span className="text-fg-subtle">
-                        (optional · role default {formatTtlValue(roleDetailQuery.data?.ttl)})
+                        (optional, role default {formatTtlValue(role?.ttl)})
                       </span>
                     </Label>
                     <Input
@@ -449,10 +1058,10 @@ function IssueTab({
                       onBlur={field.handleBlur}
                       onChange={(e) => field.handleChange(e.target.value)}
                       placeholder="72h"
-                      className="font-mono text-xs"
+                      className="font-mono"
                     />
                     {field.state.meta.isTouched && err ? (
-                      <p className="text-[11px] text-danger">{formatFieldError(err)}</p>
+                      <p className="text-xs text-danger">{formatFieldError(err)}</p>
                     ) : null}
                   </div>
                 )
@@ -460,649 +1069,497 @@ function IssueTab({
             </form.Field>
 
             {issueError ? (
-              <div className="rounded-lg border border-danger/35 bg-danger/10 px-3 py-2 text-xs text-danger">
+              <p className="text-sm text-danger" role="alert">
                 {issueError}
-              </div>
+              </p>
             ) : null}
 
             <form.Subscribe selector={(s) => [s.isSubmitting, s.canSubmit]}>
               {([isSubmitting, canSubmit]) => (
-                <Button
-                  type="submit"
-                  className="w-full"
-                  disabled={!effectiveRole || !canSubmit || isSubmitting}
-                >
-                  <Stamp className="size-3.5" />
-                  {isSubmitting ? 'Issuing Certificate…' : 'Issue Certificate'}
+                <Button type="submit" disabled={!effectiveRole || !canSubmit || isSubmitting}>
+                  {isSubmitting ? 'Issuing…' : 'Issue certificate'}
                 </Button>
               )}
             </form.Subscribe>
           </form>
-        </CardContent>
-      </Card>
+        </div>
+      </Section>
 
-      {/* Issued Certificate Output */}
-      <div className="lg:col-span-7">
+      <Section title="Issued certificate" className="min-w-0">
         {!issued ? (
-          <Card className="h-full">
-            <CardContent className="flex h-full min-h-[360px] flex-col items-center justify-center py-14 text-center">
-              <ShieldCheck className="mb-2.5 size-7 text-fg-subtle" />
-              <p className="text-sm font-medium text-fg">Ready to Issue Certificate</p>
-              <p className="mt-1 max-w-sm text-xs text-fg-muted">
-                Issued PEM artifacts, masked private key, CA chain, serial number, and one-click
-                downloads will appear here.
+          <EmptyState
+            icon={<FileBadge />}
+            title="No certificate issued yet"
+            description="The certificate, private key, and CA chain will appear here after issuing."
+          />
+        ) : (
+          <div className="space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="min-w-0">
+                <span className="truncate font-mono text-sm text-fg">{issued.cn}</span>
+                <span className="ml-2 text-sm text-fg-muted">
+                  via <span className="font-mono">{issued.role}</span>
+                  {' · expires '}
+                  {new Date(issued.cert.expiration * 1000).toLocaleString()}
+                </span>
               </p>
-            </CardContent>
-          </Card>
-        ) : (
-          <Card>
-            <CardHeader className="flex-row flex-wrap items-start justify-between gap-3 space-y-0">
-              <div>
-                <div className="flex items-center gap-2">
-                  <Badge variant="success">Issued</Badge>
-                  <CardTitle className="font-mono text-sm">{issued.cn}</CardTitle>
-                </div>
-                <CardDescription className="mt-1">
-                  Role: <code className="font-mono">{issued.role}</code>
-                  {issued.cert.private_key_type
-                    ? ` · Key: ${issued.cert.private_key_type.toUpperCase()}`
-                    : ''}
-                </CardDescription>
-              </div>
-              <Button
-                size="xs"
-                variant="outline"
-                onClick={() => onInspectSerial(issued.cert.serial_number)}
-              >
-                Inspect Serial
-                <ArrowRight className="size-3" />
-              </Button>
-            </CardHeader>
-            <CardContent className="space-y-4">
-              {/* Serial & Expiration */}
-              <div className="grid gap-3 sm:grid-cols-2">
-                <div className="rounded-lg border border-hairline bg-canvas/60 px-3 py-2.5">
-                  <div className="text-[10px] font-medium tracking-wider text-fg-subtle uppercase">
-                    Serial Number
-                  </div>
-                  <div className="mt-1 flex items-center justify-between gap-2">
-                    <code className="truncate font-mono text-xs text-fg">
-                      {issued.cert.serial_number}
-                    </code>
-                    <Button
-                      size="icon-sm"
-                      variant="ghost"
-                      className="size-6 shrink-0"
-                      onClick={() => void handleCopySerial(issued.cert.serial_number)}
-                      aria-label="Copy serial number"
-                    >
-                      {copiedSerial ? (
-                        <Check className="size-3 text-success" />
-                      ) : (
-                        <Copy className="size-3" />
-                      )}
-                    </Button>
-                  </div>
-                </div>
-                <div className="rounded-lg border border-hairline bg-canvas/60 px-3 py-2.5">
-                  <div className="text-[10px] font-medium tracking-wider text-fg-subtle uppercase">
-                    Expires At
-                  </div>
-                  <div className="mt-1 flex items-center gap-1.5 font-mono text-xs text-fg">
-                    <Clock className="size-3.5 text-info" />
-                    <span>{new Date(issued.cert.expiration * 1000).toLocaleString()}</span>
-                  </div>
-                </div>
-              </div>
-
-              {/* Certificate PEM */}
-              <div className="space-y-1.5">
-                <div className="flex items-center justify-between">
-                  <span className="text-xs font-medium text-fg">Certificate (PEM)</span>
-                  <Button
-                    size="xs"
-                    variant="outline"
-                    onClick={() => downloadTextFile(`${safeFileStem}.crt`, issued.cert.certificate)}
-                  >
-                    <Download className="size-3" />
-                    Download .crt
-                  </Button>
-                </div>
-                <CodeBlock
-                  value={issued.cert.certificate}
-                  label={`${safeFileStem}.crt`}
-                  maxHeightClass="max-h-52"
-                />
-              </div>
-
-              {/* Masked Private Key */}
-              {issued.cert.private_key ? (
-                <div className="space-y-1.5">
-                  <div className="flex items-center justify-between">
-                    <span className="flex items-center gap-1.5 text-xs font-medium text-fg">
-                      <KeyRound className="size-3.5 text-warning" />
-                      Private Key (Masked — save now, not stored by OpenBao)
-                    </span>
-                    <Button
-                      size="xs"
-                      variant="outline"
-                      onClick={() =>
-                        downloadTextFile(`${safeFileStem}.key`, issued.cert.private_key ?? '')
-                      }
-                    >
-                      <Download className="size-3" />
-                      Download .key
-                    </Button>
-                  </div>
-                  <CodeBlock
-                    key={`key:${issued.cert.serial_number}`}
-                    value={issued.cert.private_key}
-                    label={`${safeFileStem}.key`}
-                    masked
-                    maxHeightClass="max-h-52"
-                  />
-                </div>
-              ) : null}
-
-              {/* Issuing CA / Chain */}
-              {caChainPem ? (
-                <div className="space-y-1.5">
-                  <div className="flex items-center justify-between">
-                    <span className="text-xs font-medium text-fg">Issuing CA / Chain</span>
-                    <Button
-                      size="xs"
-                      variant="ghost"
-                      onClick={() => downloadTextFile(`${safeFileStem}-ca-chain.pem`, caChainPem)}
-                    >
-                      <Download className="size-3" />
-                      Download Chain
-                    </Button>
-                  </div>
-                  <CodeBlock value={caChainPem} label="ca-chain.pem" maxHeightClass="max-h-44" />
-                </div>
-              ) : null}
-            </CardContent>
-          </Card>
-        )}
-      </div>
-    </div>
-  )
-}
-
-// ---------------------------------------------------------------------------
-// Tab 2: Issued Certificates Browser & Revocation
-// ---------------------------------------------------------------------------
-
-function CertsTab({
-  mount,
-  selectedSerial,
-  onSelectSerial,
-}: {
-  mount: string
-  selectedSerial?: string
-  onSelectSerial: (serial?: string) => void
-}) {
-  const client = useOpenBaoClient()
-  const queryClient = useQueryClient()
-
-  const [serialFilter, setSerialFilter] = useState('')
-  const [revokeOpen, setRevokeOpen] = useState(false)
-  const [revoking, setRevoking] = useState(false)
-
-  const certsQuery = useQuery(baoQueries.pkiCerts(client, mount))
-  const serials = useMemo(() => certsQuery.data ?? [], [certsQuery.data])
-
-  const filteredSerials = useMemo(() => {
-    const q = serialFilter.trim().toLowerCase()
-    if (!q) return serials
-    return serials.filter((s) => s.toLowerCase().includes(q))
-  }, [serials, serialFilter])
-
-  const effectiveSerial = selectedSerial || serials[0] || ''
-
-  const certDetailQuery = useQuery({
-    ...baoQueries.pkiCert(client, mount, effectiveSerial),
-    enabled: Boolean(effectiveSerial),
-  })
-
-  const isRevoked = (certDetailQuery.data?.revocation_time ?? 0) > 0
-
-  async function handleRevokeCert() {
-    if (!effectiveSerial) return
-    setRevoking(true)
-    try {
-      await client.revokePkiCert(mount, effectiveSerial)
-      toast.success(`Revoked certificate ${effectiveSerial}`)
-      await queryClient.invalidateQueries({
-        queryKey: baoQueryKeys.pkiCert(mount, effectiveSerial),
-      })
-      await queryClient.invalidateQueries({ queryKey: baoQueryKeys.pkiCerts(mount) })
-      setRevokeOpen(false)
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : 'Failed to revoke certificate')
-    } finally {
-      setRevoking(false)
-    }
-  }
-
-  return (
-    <div className="grid gap-4 lg:grid-cols-12">
-      {/* Left Serial List */}
-      <Card className="lg:col-span-4">
-        <CardHeader>
-          <CardTitle className="flex items-center gap-2">
-            <FileBadge className="size-4 text-env-staging" />
-            Certificates ({serials.length})
-          </CardTitle>
-          <CardDescription>{mount}/certs</CardDescription>
-        </CardHeader>
-        <CardContent className="space-y-3">
-          <div className="relative">
-            <Search className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-fg-subtle" />
-            <Input
-              value={serialFilter}
-              onChange={(e) => setSerialFilter(e.target.value)}
-              placeholder="Filter by serial…"
-              className="h-8 pl-8 font-mono text-xs"
-            />
-          </div>
-
-          {certsQuery.isLoading ? (
-            <div className="space-y-2">
-              <Skeleton className="h-9 rounded-lg" />
-              <Skeleton className="h-9 rounded-lg" />
-              <Skeleton className="h-9 rounded-lg" />
-            </div>
-          ) : certsQuery.isError ? (
-            <div className="rounded-lg border border-danger/35 bg-danger/10 p-3 text-xs text-danger">
-              {certsQuery.error instanceof OpenBaoError && certsQuery.error.isPermissionDenied
-                ? `Permission denied listing ${mount}/certs.`
-                : certsQuery.error instanceof Error
-                  ? certsQuery.error.message
-                  : 'Failed to list certificates'}
-            </div>
-          ) : filteredSerials.length === 0 ? (
-            <p className="py-6 text-center text-xs text-fg-subtle">No certificates found.</p>
-          ) : (
-            <div className="max-h-[480px] space-y-1 overflow-y-auto pr-0.5">
-              {filteredSerials.map((serial) => {
-                const active = serial === effectiveSerial
-                return (
-                  <button
-                    key={serial}
-                    type="button"
-                    onClick={() => onSelectSerial(serial)}
-                    className={cn(
-                      'flex w-full cursor-pointer items-center gap-2 rounded-lg border px-2.5 py-2 text-left font-mono text-[11px] transition-colors',
-                      active
-                        ? 'border-accent/45 bg-accent-soft text-accent'
-                        : 'border-transparent bg-canvas/50 text-fg-muted hover:border-hairline hover:bg-surface-elevated hover:text-fg',
-                    )}
-                  >
-                    <FileBadge className="size-3.5 shrink-0" />
-                    <span className="truncate">{serial}</span>
-                  </button>
-                )
-              })}
-            </div>
-          )}
-        </CardContent>
-      </Card>
-
-      {/* Right Certificate Detail */}
-      <Card className="lg:col-span-8">
-        {!effectiveSerial ? (
-          <CardContent className="flex flex-col items-center justify-center py-16 text-center">
-            <FileBadge className="mb-2 size-6 text-fg-subtle" />
-            <p className="text-sm font-medium text-fg">Select a certificate serial</p>
-            <p className="mt-1 text-xs text-fg-muted">
-              Inspect PEM certificate contents and revocation status.
-            </p>
-          </CardContent>
-        ) : (
-          <>
-            <CardHeader className="flex-row flex-wrap items-start justify-between gap-3 space-y-0">
-              <div className="min-w-0">
-                <div className="flex flex-wrap items-center gap-2">
-                  <CardTitle className="truncate font-mono text-sm">{effectiveSerial}</CardTitle>
-                  {certDetailQuery.data ? (
-                    isRevoked ? (
-                      <Badge variant="danger">
-                        <Ban className="size-3" />
-                        Revoked
-                      </Badge>
-                    ) : (
-                      <Badge variant="success">
-                        <CheckCircle2 className="size-3" />
-                        Active
-                      </Badge>
-                    )
-                  ) : null}
-                </div>
-                <CardDescription className="mt-1 font-mono text-[11px]">
-                  {mount}/cert/{effectiveSerial}
-                </CardDescription>
-              </div>
               <div className="flex items-center gap-2">
-                {certDetailQuery.data ? (
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    onClick={() =>
-                      downloadTextFile(
-                        `${effectiveSerial.replace(/:/g, '-')}.crt`,
-                        certDetailQuery.data.certificate,
-                      )
-                    }
-                  >
-                    <Download className="size-3.5" />
-                    Download .crt
-                  </Button>
-                ) : null}
+                <Button size="sm" variant="secondary" onClick={downloadBundle}>
+                  <Download />
+                  Download bundle
+                </Button>
                 <Button
                   size="sm"
-                  variant="destructive"
-                  disabled={isRevoked || certDetailQuery.isLoading || certDetailQuery.isError}
-                  onClick={() => setRevokeOpen(true)}
+                  variant="ghost"
+                  onClick={() => onInspectSerial(issued.cert.serial_number)}
                 >
-                  <Ban className="size-3.5" />
-                  {isRevoked ? 'Revoked' : 'Revoke Certificate'}
+                  View in certificates
+                  <ArrowRight />
                 </Button>
               </div>
-            </CardHeader>
-            <CardContent className="space-y-4">
-              {certDetailQuery.isLoading ? (
-                <Skeleton className="h-64 rounded-lg" />
-              ) : certDetailQuery.isError ? (
-                <div className="rounded-xl border border-danger/35 bg-danger/10 px-4 py-3 text-xs text-danger">
-                  {certDetailQuery.error instanceof Error
-                    ? certDetailQuery.error.message
-                    : 'Failed to load certificate'}
+            </div>
+
+            <div className="space-y-1">
+              <p className="text-xs text-fg-muted">Serial number</p>
+              <p className="flex items-center gap-2">
+                <span className="min-w-0 font-mono text-sm break-all text-fg">
+                  {issued.cert.serial_number}
+                </span>
+                <Button
+                  size="icon-sm"
+                  variant="ghost"
+                  onClick={() => void handleCopySerial(issued.cert.serial_number)}
+                  aria-label="Copy serial number"
+                >
+                  {copiedSerial ? <Check className="text-success" /> : <Copy />}
+                </Button>
+              </p>
+            </div>
+
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between">
+                <p className="text-sm text-fg-muted">Certificate</p>
+                <Button
+                  size="xs"
+                  variant="ghost"
+                  onClick={() => downloadTextFile(`${safeFileStem}.crt`, issued.cert.certificate)}
+                >
+                  <Download />
+                  .crt
+                </Button>
+              </div>
+              <CodeBlock value={issued.cert.certificate} label={`${safeFileStem}.crt`} />
+            </div>
+
+            {issued.cert.private_key ? (
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between">
+                  <p className="text-sm text-fg-muted">
+                    Private key{' '}
+                    <span className="text-fg-subtle">(shown once, not stored by OpenBao)</span>
+                  </p>
+                  <Button
+                    size="xs"
+                    variant="ghost"
+                    onClick={() =>
+                      downloadTextFile(`${safeFileStem}.key`, issued.cert.private_key ?? '')
+                    }
+                  >
+                    <Download />
+                    .key
+                  </Button>
                 </div>
-              ) : certDetailQuery.data ? (
-                <>
-                  <div className="grid gap-3 sm:grid-cols-2">
-                    <div className="rounded-lg border border-hairline bg-canvas/60 px-3 py-2.5">
-                      <div className="text-[10px] font-medium tracking-wider text-fg-subtle uppercase">
-                        Revocation Status
-                      </div>
-                      <div className="mt-1 text-xs text-fg">
-                        {isRevoked
-                          ? `Revoked on ${
-                              certDetailQuery.data.revocation_time_rfc3339
-                                ? new Date(
-                                    certDetailQuery.data.revocation_time_rfc3339,
-                                  ).toLocaleString()
-                                : new Date(
-                                    certDetailQuery.data.revocation_time * 1000,
-                                  ).toLocaleString()
-                            }`
-                          : 'Not revoked (valid on CRL)'}
-                      </div>
-                    </div>
-                    <div className="rounded-lg border border-hairline bg-canvas/60 px-3 py-2.5">
-                      <div className="text-[10px] font-medium tracking-wider text-fg-subtle uppercase">
-                        Issuer ID
-                      </div>
-                      <div className="mt-1 truncate font-mono text-xs text-fg">
-                        {certDetailQuery.data.issuer_id || 'default'}
-                      </div>
-                    </div>
-                  </div>
+                <CodeBlock value={issued.cert.private_key} label={`${safeFileStem}.key`} masked />
+              </div>
+            ) : null}
 
-                  <CodeBlock
-                    value={certDetailQuery.data.certificate}
-                    label={`${effectiveSerial}.crt`}
-                    maxHeightClass="max-h-[420px]"
-                  />
-                </>
-              ) : null}
-            </CardContent>
-          </>
+            {caChainPem ? (
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between">
+                  <p className="text-sm text-fg-muted">CA chain</p>
+                  <Button
+                    size="xs"
+                    variant="ghost"
+                    onClick={() => downloadTextFile(`${safeFileStem}-ca-chain.pem`, caChainPem)}
+                  >
+                    <Download />
+                    Chain
+                  </Button>
+                </div>
+                <CodeBlock value={caChainPem} label="ca-chain.pem" />
+              </div>
+            ) : null}
+          </div>
         )}
-      </Card>
-
-      {/* Revoke Certificate AlertDialog */}
-      <AlertDialog open={revokeOpen} onOpenChange={setRevokeOpen}>
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle className="flex items-center gap-2 text-danger">
-              <AlertTriangle className="size-4" />
-              Revoke Certificate?
-            </AlertDialogTitle>
-            <AlertDialogDescription>
-              This calls <code className="font-mono">POST /v1/{mount}/revoke</code> for serial{' '}
-              <code className="font-mono text-fg">{effectiveSerial}</code> and publishes it to the
-              CRL. Revocation cannot be undone.
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <Button variant="outline" onClick={() => setRevokeOpen(false)} disabled={revoking}>
-              Cancel
-            </Button>
-            <Button
-              variant="destructive"
-              onClick={() => void handleRevokeCert()}
-              disabled={revoking}
-            >
-              {revoking ? 'Revoking…' : 'Revoke Certificate'}
-            </Button>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
+      </Section>
     </div>
   )
 }
 
-// ---------------------------------------------------------------------------
-// Tab 3: PKI Roles Inspector
-// ---------------------------------------------------------------------------
+/* ------------------------------------------------------------------ roles */
 
 function RolesTab({
   mount,
-  selectedRole,
-  onSelectRole,
   onIssueWithRole,
 }: {
   mount: string
-  selectedRole?: string
-  onSelectRole: (role: string) => void
   onIssueWithRole: (role: string) => void
 }) {
   const client = useOpenBaoClient()
+  const [expandedRole, setExpandedRole] = useState<string | undefined>(undefined)
 
   const rolesQuery = useQuery(baoQueries.pkiRoles(client, mount))
   const roles = useMemo(
     () => [...(rolesQuery.data ?? [])].sort((a, b) => a.localeCompare(b)),
     [rolesQuery.data],
   )
-  const effectiveRole = selectedRole || roles[0] || ''
 
-  const roleDetailQuery = useQuery({
-    ...baoQueries.pkiRole(client, mount, effectiveRole),
-    enabled: Boolean(effectiveRole),
+  const roleQueries = useQueries({
+    queries: roles.map((name) => baoQueries.pkiRole(client, mount, name)),
   })
+  const roleByName = useMemo(() => {
+    const map = new Map<string, PkiRole>()
+    roles.forEach((name, i) => {
+      const data = roleQueries[i]?.data
+      if (data) map.set(name, data)
+    })
+    return map
+  }, [roles, roleQueries])
+
+  if (rolesQuery.isPending) {
+    return (
+      <div className="overflow-x-auto">
+        <TableShell className="min-w-[640px]">
+          <Table>
+            <THead>
+              <Tr>
+                <Th className="w-8" />
+                <Th>Role</Th>
+                <Th>Key</Th>
+                <Th>Default TTL</Th>
+                <Th>Max TTL</Th>
+                <Th>Allowed domains</Th>
+              </Tr>
+            </THead>
+            <tbody>
+              {[0, 1].map((i) => (
+                <Tr key={i}>
+                  <Td />
+                  <Td>
+                    <Skeleton className="h-4 w-32" />
+                  </Td>
+                  <Td>
+                    <Skeleton className="h-4 w-20" />
+                  </Td>
+                  <Td>
+                    <Skeleton className="h-4 w-14" />
+                  </Td>
+                  <Td>
+                    <Skeleton className="h-4 w-14" />
+                  </Td>
+                  <Td>
+                    <Skeleton className="h-4 w-44" />
+                  </Td>
+                </Tr>
+              ))}
+            </tbody>
+          </Table>
+        </TableShell>
+      </div>
+    )
+  }
+
+  if (rolesQuery.isError) {
+    return (
+      <div className="space-y-2">
+        <p className="text-sm text-danger" role="alert">
+          {rolesQuery.error instanceof Error ? rolesQuery.error.message : 'Failed to list roles'}
+        </p>
+        <Button variant="secondary" size="sm" onClick={() => void rolesQuery.refetch()}>
+          Retry
+        </Button>
+      </div>
+    )
+  }
+
+  if (roles.length === 0) {
+    return (
+      <EmptyState
+        icon={<KeyRound />}
+        title="No roles"
+        description="PKI roles constrain what can be issued. None are configured on this mount."
+      />
+    )
+  }
+
+  const effectiveExpanded = expandedRole && roles.includes(expandedRole) ? expandedRole : undefined
 
   return (
-    <div className="grid gap-4 lg:grid-cols-12">
-      <Card className="lg:col-span-4">
-        <CardHeader>
-          <CardTitle className="flex items-center gap-2">
-            <Settings2 className="size-4 text-env-staging" />
-            PKI Roles ({roles.length})
-          </CardTitle>
-          <CardDescription>{mount}/roles</CardDescription>
-        </CardHeader>
-        <CardContent>
-          {rolesQuery.isLoading ? (
-            <div className="space-y-2">
-              <Skeleton className="h-9 rounded-lg" />
-              <Skeleton className="h-9 rounded-lg" />
-            </div>
-          ) : rolesQuery.isError ? (
-            <div className="rounded-lg border border-danger/35 bg-danger/10 p-3 text-xs text-danger">
-              {rolesQuery.error instanceof Error
-                ? rolesQuery.error.message
-                : 'Failed to list roles'}
-            </div>
-          ) : roles.length === 0 ? (
-            <p className="py-6 text-center text-xs text-fg-subtle">No PKI roles configured.</p>
-          ) : (
-            <div className="space-y-1">
-              {roles.map((role) => {
-                const active = role === effectiveRole
-                return (
-                  <button
-                    key={role}
-                    type="button"
-                    onClick={() => onSelectRole(role)}
-                    className={cn(
-                      'flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg border px-3 py-2 text-left text-xs transition-colors',
-                      active
-                        ? 'border-accent/45 bg-accent-soft text-accent'
-                        : 'border-transparent bg-canvas/50 text-fg-muted hover:border-hairline hover:bg-surface-elevated hover:text-fg',
-                    )}
+    <div className="overflow-x-auto">
+      <TableShell className="min-w-[640px]">
+        <Table>
+          <THead>
+            <Tr>
+              <Th className="w-8" aria-label="Expand" />
+              <Th>Role</Th>
+              <Th>Key</Th>
+              <Th>Default TTL</Th>
+              <Th>Max TTL</Th>
+              <Th>Allowed domains</Th>
+            </Tr>
+          </THead>
+          <tbody>
+            {roles.map((name) => {
+              const role = roleByName.get(name)
+              const expanded = name === effectiveExpanded
+              return (
+                <RoleRowFragmentKey key={name}>
+                  <Tr
+                    interactive={expanded ? false : true}
+                    className={expanded ? 'bg-surface-hover' : undefined}
                   >
-                    <span className="truncate font-mono font-medium">{role}</span>
-                  </button>
-                )
-              })}
-            </div>
-          )}
-        </CardContent>
-      </Card>
-
-      <Card className="lg:col-span-8">
-        {!effectiveRole ? (
-          <CardContent className="flex flex-col items-center justify-center py-16 text-center">
-            <Settings2 className="mb-2 size-6 text-fg-subtle" />
-            <p className="text-sm font-medium text-fg">Select a PKI role</p>
-            <p className="mt-1 text-xs text-fg-muted">
-              Inspect allowed domains, subdomain rules, key algorithms, and TTL bounds.
-            </p>
-          </CardContent>
-        ) : (
-          <>
-            <CardHeader className="flex-row flex-wrap items-start justify-between gap-3 space-y-0">
-              <div>
-                <CardTitle className="font-mono text-base">{effectiveRole}</CardTitle>
-                <CardDescription className="mt-0.5 font-mono text-[11px]">
-                  {mount}/roles/{effectiveRole}
-                </CardDescription>
-              </div>
-              <Button size="sm" onClick={() => onIssueWithRole(effectiveRole)}>
-                <Stamp className="size-3.5" />
-                Issue with Role
-                <ArrowRight className="size-3.5" />
-              </Button>
-            </CardHeader>
-            <CardContent>
-              {roleDetailQuery.isLoading ? (
-                <div className="space-y-3">
-                  <Skeleton className="h-20 rounded-lg" />
-                  <Skeleton className="h-24 rounded-lg" />
-                </div>
-              ) : roleDetailQuery.isError ? (
-                <div className="rounded-xl border border-danger/35 bg-danger/10 px-4 py-3 text-xs text-danger">
-                  {roleDetailQuery.error instanceof Error
-                    ? roleDetailQuery.error.message
-                    : 'Failed to load PKI role details'}
-                </div>
-              ) : roleDetailQuery.data ? (
-                <PkiRoleConstraints role={roleDetailQuery.data} />
-              ) : null}
-            </CardContent>
-          </>
-        )}
-      </Card>
+                    <Td className="pr-0">
+                      <button
+                        type="button"
+                        aria-expanded={expanded}
+                        aria-label={expanded ? `Collapse ${name}` : `Expand ${name}`}
+                        onClick={() => setExpandedRole(expanded ? undefined : name)}
+                        className="flex size-6 cursor-pointer items-center justify-center rounded-sm text-fg-subtle outline-none hover:text-fg focus-visible:ring-2 focus-visible:ring-accent/40"
+                      >
+                        {expanded ? (
+                          <ChevronDown className="size-4" />
+                        ) : (
+                          <ChevronRight className="size-4" />
+                        )}
+                      </button>
+                    </Td>
+                    <Td className="font-mono text-xs whitespace-nowrap">{name}</Td>
+                    <Td className="font-mono text-xs whitespace-nowrap text-fg-subtle">
+                      {role ? `${role.key_type || 'rsa'} ${role.key_bits ?? 2048}` : '—'}
+                    </Td>
+                    <Td className="font-mono text-xs tabular-nums">
+                      {role ? formatTtlValue(role.ttl) : '—'}
+                    </Td>
+                    <Td className="font-mono text-xs tabular-nums">
+                      {role ? formatTtlValue(role.max_ttl) : '—'}
+                    </Td>
+                    <Td className="max-w-72 font-mono text-xs text-fg-subtle">
+                      <span className="block truncate" title={role?.allowed_domains.join(', ')}>
+                        {role && role.allowed_domains.length > 0
+                          ? role.allowed_domains.join(', ')
+                          : role?.allow_any_name
+                            ? 'Any'
+                            : '—'}
+                      </span>
+                    </Td>
+                  </Tr>
+                  {expanded ? (
+                    <Tr className="bg-surface">
+                      <Td colSpan={6} className="px-4 py-4">
+                        {role ? (
+                          <div className="space-y-3">
+                            <PropertyList
+                              columns={3}
+                              items={[
+                                { label: 'Key type', value: role.key_type || 'rsa', mono: true },
+                                {
+                                  label: 'Key bits',
+                                  value: String(role.key_bits ?? 2048),
+                                  mono: true,
+                                },
+                                {
+                                  label: 'Default TTL',
+                                  value: formatTtlValue(role.ttl),
+                                  mono: true,
+                                },
+                                {
+                                  label: 'Max TTL',
+                                  value: formatTtlValue(role.max_ttl),
+                                  mono: true,
+                                },
+                                {
+                                  label: 'Allowed domains',
+                                  value:
+                                    role.allowed_domains.length > 0
+                                      ? role.allowed_domains.join(', ')
+                                      : role.allow_any_name
+                                        ? 'Any'
+                                        : '—',
+                                  mono: true,
+                                },
+                                { label: 'Subdomains', value: yesNo(role.allow_subdomains) },
+                                { label: 'Bare domains', value: yesNo(role.allow_bare_domains) },
+                                { label: 'IP SANs', value: yesNo(role.allow_ip_sans) },
+                                { label: 'Localhost', value: yesNo(role.allow_localhost) },
+                                {
+                                  label: 'Wildcards',
+                                  value: yesNo(role.allow_wildcard_certificates),
+                                },
+                                { label: 'Any name', value: yesNo(role.allow_any_name) },
+                              ]}
+                            />
+                            <div className="flex justify-end">
+                              <Button
+                                size="sm"
+                                variant="secondary"
+                                onClick={() => onIssueWithRole(name)}
+                              >
+                                Issue with this role
+                                <ArrowRight />
+                              </Button>
+                            </div>
+                          </div>
+                        ) : (
+                          <Skeleton className="h-24 w-full" />
+                        )}
+                      </Td>
+                    </Tr>
+                  ) : null}
+                </RoleRowFragmentKey>
+              )
+            })}
+          </tbody>
+        </Table>
+      </TableShell>
     </div>
   )
 }
 
-function PkiRoleConstraints({ role }: { role: PkiRole }) {
-  const flags: Array<{ label: string; enabled: boolean | undefined }> = [
-    { label: 'Allow Subdomains', enabled: role.allow_subdomains },
-    { label: 'Allow Bare Domains', enabled: role.allow_bare_domains },
-    { label: 'Allow IP SANs', enabled: role.allow_ip_sans },
-    { label: 'Allow Localhost', enabled: role.allow_localhost },
-    { label: 'Allow Wildcards', enabled: role.allow_wildcard_certificates },
-    { label: 'Allow Any Name', enabled: role.allow_any_name },
-  ]
+function RoleRowFragmentKey({ children }: { children: React.ReactNode }) {
+  return <>{children}</>
+}
 
-  return (
-    <div className="space-y-5">
-      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-        <div className="rounded-lg border border-hairline bg-canvas/60 px-3 py-2.5">
-          <div className="text-[10px] font-medium tracking-wider text-fg-subtle uppercase">
-            Key Type
-          </div>
-          <div className="mt-1 font-mono text-sm font-semibold text-fg uppercase">
-            {role.key_type || 'rsa'}
-          </div>
-        </div>
-        <div className="rounded-lg border border-hairline bg-canvas/60 px-3 py-2.5">
-          <div className="text-[10px] font-medium tracking-wider text-fg-subtle uppercase">
-            Key Bits
-          </div>
-          <div className="mt-1 font-mono text-sm font-semibold text-fg tabular-nums">
-            {role.key_bits ?? 2048}
-          </div>
-        </div>
-        <div className="rounded-lg border border-hairline bg-canvas/60 px-3 py-2.5">
-          <div className="text-[10px] font-medium tracking-wider text-fg-subtle uppercase">
-            Default TTL
-          </div>
-          <div className="mt-1 font-mono text-sm font-semibold text-fg tabular-nums">
-            {formatTtlValue(role.ttl)}
-          </div>
-        </div>
-        <div className="rounded-lg border border-hairline bg-canvas/60 px-3 py-2.5">
-          <div className="text-[10px] font-medium tracking-wider text-fg-subtle uppercase">
-            Max TTL
-          </div>
-          <div className="mt-1 font-mono text-sm font-semibold text-fg tabular-nums">
-            {formatTtlValue(role.max_ttl)}
-          </div>
-        </div>
-      </div>
+/* --------------------------------------------------------------------- CA */
 
-      <div>
-        <div className="mb-2 text-[11px] font-semibold tracking-wider text-fg-subtle uppercase">
-          Allowed Domains ({role.allowed_domains.length})
-        </div>
-        {role.allowed_domains.length === 0 ? (
-          <p className="text-xs text-fg-subtle">
-            {role.allow_any_name ? 'Any domain allowed' : 'No explicit allowed domains configured'}
-          </p>
-        ) : (
-          <div className="flex flex-wrap gap-1.5">
-            {role.allowed_domains.map((domain) => (
-              <Badge key={domain} variant="default" className="px-2.5 py-1 font-mono text-xs">
-                {domain}
-              </Badge>
-            ))}
-          </div>
-        )}
-      </div>
+function CaTab({ mount }: { mount: string }) {
+  const client = useOpenBaoClient()
 
-      <div>
-        <div className="mb-2 text-[11px] font-semibold tracking-wider text-fg-subtle uppercase">
-          Issuance Constraints
-        </div>
-        <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
-          {flags.map((flag) => (
-            <div
-              key={flag.label}
-              className="flex items-center justify-between rounded-lg border border-hairline bg-canvas/50 px-3 py-2 text-xs"
-            >
-              <span className="text-fg-muted">{flag.label}</span>
-              <Badge variant={flag.enabled ? 'success' : 'secondary'} className="text-[10px]">
-                {flag.enabled ? 'Enabled' : 'Disabled'}
-              </Badge>
+  const issuerQuery = useQuery(baoQueries.pkiIssuer(client, mount))
+  const crlQuery = useQuery({
+    ...baoQueries.pkiCrl(client, mount),
+    placeholderData: keepPreviousData,
+  })
+
+  if (issuerQuery.isPending) {
+    return (
+      <div className="space-y-4">
+        <div className="grid gap-x-8 gap-y-3 rounded-lg border border-hairline px-4 py-3.5 sm:grid-cols-3">
+          {[0, 1, 2].map((i) => (
+            <div key={i} className="space-y-1.5">
+              <Skeleton className="h-3 w-20" />
+              <Skeleton className="h-4 w-32" />
             </div>
           ))}
         </div>
+        <Skeleton className="h-48 w-full" />
       </div>
+    )
+  }
+
+  if (issuerQuery.isError || !issuerQuery.data) {
+    return (
+      <div className="space-y-2">
+        <p className="text-sm text-danger" role="alert">
+          {issuerQuery.error instanceof OpenBaoError && issuerQuery.error.isPermissionDenied
+            ? `Permission denied reading the issuer. Check this token’s policies.`
+            : issuerQuery.error instanceof Error
+              ? issuerQuery.error.message
+              : 'Failed to read issuer'}
+        </p>
+        <Button variant="secondary" size="sm" onClick={() => void issuerQuery.refetch()}>
+          Retry
+        </Button>
+      </div>
+    )
+  }
+
+  const issuer = issuerQuery.data
+  const summary = parseCertPem(issuer.certificate)
+
+  return (
+    <div className="space-y-6">
+      <Section title={issuer.issuer_name ?? 'Issuer'}>
+        <PropertyList
+          columns={3}
+          items={[
+            {
+              label: 'Issuer ID',
+              value: issuer.issuer_id ?? '—',
+              mono: true,
+            },
+            { label: 'Common name', value: summary.commonName ?? '—', mono: true },
+            {
+              label: 'Expires',
+              value: summary.notAfter ? summary.notAfter.toLocaleDateString() : '—',
+              mono: true,
+            },
+            { label: 'Usage', value: issuer.usage ?? '—' },
+            {
+              label: 'CRL distribution points',
+              value:
+                issuer.crl_distribution_points && issuer.crl_distribution_points.length > 0
+                  ? issuer.crl_distribution_points.join(', ')
+                  : '—',
+              mono: true,
+            },
+            {
+              label: 'OCSP servers',
+              value:
+                issuer.ocsp_servers && issuer.ocsp_servers.length > 0
+                  ? issuer.ocsp_servers.join(', ')
+                  : '—',
+              mono: true,
+            },
+          ]}
+        />
+      </Section>
+
+      <Section
+        title="CA certificate"
+        actions={
+          <Button
+            size="sm"
+            variant="secondary"
+            onClick={() => downloadTextFile('ca.crt', issuer.certificate)}
+          >
+            <Download />
+            Download .crt
+          </Button>
+        }
+      >
+        <CodeBlock value={issuer.certificate} label="ca.crt" maxHeightClass="max-h-64" />
+      </Section>
+
+      <Section
+        title="CRL"
+        description={
+          <>
+            Served at <span className="font-mono">{mount}/crl/pem</span>
+          </>
+        }
+        actions={
+          crlQuery.data ? (
+            <Button
+              size="sm"
+              variant="secondary"
+              onClick={() => downloadTextFile('crl.pem', crlQuery.data)}
+            >
+              <Download />
+              Download CRL
+            </Button>
+          ) : undefined
+        }
+      >
+        {crlQuery.isPending ? (
+          <Skeleton className="h-32 w-full" />
+        ) : crlQuery.isError ? (
+          <p className="text-sm text-danger" role="alert">
+            {crlQuery.error instanceof Error ? crlQuery.error.message : 'Failed to load CRL'}
+          </p>
+        ) : crlQuery.data ? (
+          <CodeBlock value={crlQuery.data} label="crl.pem" maxHeightClass="max-h-64" />
+        ) : null}
+      </Section>
     </div>
   )
 }

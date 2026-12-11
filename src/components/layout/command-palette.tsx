@@ -1,17 +1,6 @@
-import { useMemo } from 'react'
+import { useMemo, useState } from 'react'
 import { useNavigate } from '@tanstack/react-router'
-import {
-  Database,
-  FileCode2,
-  FolderTree,
-  KeyRound,
-  LayoutDashboard,
-  Moon,
-  RefreshCw,
-  ShieldCheck,
-  Stamp,
-  Sun,
-} from 'lucide-react'
+import { useQueries, useQueryClient } from '@tanstack/react-query'
 import {
   CommandDialog,
   CommandEmpty,
@@ -23,7 +12,10 @@ import {
 } from '@/components/ui/command'
 import { Kbd } from '@/components/ui/kbd'
 import { useTheme } from '@/components/theme-provider'
-import type { DiscoveredMount } from '@/lib/openbao/queries'
+import { NewApplicationDialog } from './new-application-dialog'
+import { clearAuthSession, useOpenBaoClient } from '@/features/auth/auth-store'
+import { baoQueries, type DiscoveredMount } from '@/lib/openbao/queries'
+import { normalizeMountPath } from '@/lib/utils'
 
 export interface CommandPaletteProps {
   open: boolean
@@ -35,6 +27,14 @@ export interface CommandPaletteProps {
   kvMounts: DiscoveredMount[]
   onRenewToken: () => void
   onOpenShortcuts: () => void
+}
+
+interface SecretIndexItem {
+  mount: string
+  app: string
+  env: string
+  path: string
+  key: string
 }
 
 export function CommandPalette({
@@ -49,7 +49,11 @@ export function CommandPalette({
   onOpenShortcuts,
 }: CommandPaletteProps) {
   const navigate = useNavigate()
+  const client = useOpenBaoClient()
+  const queryClient = useQueryClient()
   const { theme, toggleTheme } = useTheme()
+
+  const [newAppOpen, setNewAppOpen] = useState(false)
 
   const flatApps = useMemo(() => {
     const items: Array<{ mount: string; app: string }> = []
@@ -61,181 +65,254 @@ export function CommandPalette({
     return items
   }, [appsByMount])
 
+  // Secrets are indexed lazily, only while the palette is open. The shell has
+  // already cached each mount root; env lists and secret reads populate the
+  // query cache, so reopening the palette is instant.
+  const envListQueries = useQueries({
+    queries: flatApps.map((a) => ({
+      ...baoQueries.kvList(client, a.mount, a.app),
+      enabled: open,
+    })),
+  })
+
+  const secretTargets = flatApps.flatMap((a, i) => {
+    const envs = (envListQueries[i]?.data ?? []).filter((e) => !e.endsWith('/') && Boolean(e))
+    return envs.map((env) => ({ mount: a.mount, app: a.app, env, path: `${a.app}/${env}` }))
+  })
+
+  const envSecretQueries = useQueries({
+    queries: secretTargets.map((t) => ({
+      ...baoQueries.kvSecret(client, t.mount, t.path),
+      enabled: open,
+      retry: false,
+    })),
+  })
+
+  const secretItems: SecretIndexItem[] = []
+  {
+    const seen = new Set<string>()
+    secretTargets.forEach((t, i) => {
+      const data = envSecretQueries[i]?.data?.data
+      if (!data) return
+      for (const key of Object.keys(data).sort()) {
+        const id = `${t.mount}/${t.path}:${key}`
+        if (seen.has(id)) continue
+        seen.add(id)
+        secretItems.push({ ...t, key })
+      }
+    })
+  }
+
   function runAndClose(fn: () => void) {
     onOpenChange(false)
     fn()
   }
 
-  return (
-    <CommandDialog open={open} onOpenChange={onOpenChange}>
-      <CommandInput placeholder="Jump to app, engine, capabilities, or action..." />
-      <CommandList>
-        <CommandEmpty>No matching application, engine, or command.</CommandEmpty>
+  function openNewApp() {
+    runAndClose(() => setNewAppOpen(true))
+  }
 
-        {flatApps.length > 0 ? (
-          <CommandGroup heading="Applications (Multi-Env Matrix)">
-            {flatApps.map(({ mount, app }) => (
+  function handleSignOut() {
+    runAndClose(() => {
+      clearAuthSession(queryClient)
+      void navigate({ to: '/login', search: {} })
+    })
+  }
+
+  return (
+    <>
+      <CommandDialog open={open} onOpenChange={onOpenChange}>
+        <CommandInput placeholder="Search applications, secrets, engines, actions…" />
+        <CommandList>
+          <CommandEmpty>No results.</CommandEmpty>
+
+          {flatApps.length > 0 ? (
+            <CommandGroup heading="Applications">
+              {flatApps.map(({ mount, app }) => (
+                <CommandItem
+                  key={`${mount}/${app}`}
+                  value={`application app ${app} ${mount}`}
+                  onSelect={() =>
+                    runAndClose(
+                      () =>
+                        void navigate({
+                          to: '/apps/$mount/$app',
+                          params: { mount, app },
+                        }),
+                    )
+                  }
+                >
+                  <span className="truncate font-mono">{app}</span>
+                  <span className="shrink-0 font-mono text-xs text-fg-subtle">{mount}/</span>
+                </CommandItem>
+              ))}
+            </CommandGroup>
+          ) : null}
+
+          {secretItems.length > 0 ? (
+            <CommandGroup heading="Secrets">
+              {secretItems.slice(0, 300).map((item) => (
+                <CommandItem
+                  key={`${item.mount}/${item.path}:${item.key}`}
+                  value={`secret key ${item.key} ${item.app} ${item.env} ${item.mount}`}
+                  onSelect={() =>
+                    runAndClose(
+                      () =>
+                        void navigate({
+                          to: '/kv/$mount/browse',
+                          params: { mount: item.mount },
+                          search: { path: item.app, secret: item.env },
+                        }),
+                    )
+                  }
+                >
+                  <span className="truncate font-mono">{item.key}</span>
+                  <span className="max-w-44 shrink-0 truncate text-xs text-fg-subtle">
+                    {item.app} · {item.env}
+                  </span>
+                </CommandItem>
+              ))}
+            </CommandGroup>
+          ) : null}
+
+          {transitMounts.length + pkiMounts.length + dbMounts.length > 0 ? (
+            <>
+              <CommandSeparator />
+              <CommandGroup heading="Engines">
+                {transitMounts.map((m) => (
+                  <CommandItem
+                    key={`transit-${m.mount}`}
+                    value={`transit encrypt decrypt sign ${m.mount}`}
+                    onSelect={() =>
+                      runAndClose(
+                        () =>
+                          void navigate({
+                            to: '/engines/transit/$mount',
+                            params: { mount: m.mount },
+                          }),
+                      )
+                    }
+                  >
+                    <span className="truncate">
+                      <span className="font-mono">{m.mount}/</span>{' '}
+                      <span className="text-fg-muted">Transit</span>
+                    </span>
+                  </CommandItem>
+                ))}
+                {pkiMounts.map((m) => (
+                  <CommandItem
+                    key={`pki-${m.mount}`}
+                    value={`pki certificates tls ${m.mount}`}
+                    onSelect={() =>
+                      runAndClose(
+                        () =>
+                          void navigate({
+                            to: '/engines/pki/$mount',
+                            params: { mount: m.mount },
+                          }),
+                      )
+                    }
+                  >
+                    <span className="truncate">
+                      <span className="font-mono">{m.mount}/</span>{' '}
+                      <span className="text-fg-muted">PKI</span>
+                    </span>
+                  </CommandItem>
+                ))}
+                {dbMounts.map((m) => (
+                  <CommandItem
+                    key={`db-${m.mount}`}
+                    value={`database dynamic credentials postgres ${m.mount}`}
+                    onSelect={() =>
+                      runAndClose(
+                        () =>
+                          void navigate({
+                            to: '/engines/database/$mount',
+                            params: { mount: m.mount },
+                          }),
+                      )
+                    }
+                  >
+                    <span className="truncate">
+                      <span className="font-mono">{m.mount}/</span>{' '}
+                      <span className="text-fg-muted">Database</span>
+                    </span>
+                  </CommandItem>
+                ))}
+              </CommandGroup>
+            </>
+          ) : null}
+
+          <CommandSeparator />
+          <CommandGroup heading="Actions">
+            <CommandItem value="new application create app" onSelect={openNewApp}>
+              <span>New application</span>
+            </CommandItem>
+            <CommandItem
+              value="home dashboard overview"
+              onSelect={() => runAndClose(() => void navigate({ to: '/' }))}
+            >
+              <span>Home</span>
+            </CommandItem>
+            {kvMounts.map((m) => (
               <CommandItem
-                key={`${mount}/${app}`}
-                value={`app ${app} ${mount}`}
+                key={`browse-${m.mount}`}
+                value={`browse kv tree secrets ${m.mount}`}
                 onSelect={() =>
                   runAndClose(
                     () =>
                       void navigate({
-                        to: '/apps/$mount/$app',
-                        params: { mount, app },
+                        to: '/kv/$mount/browse',
+                        params: { mount: m.mount },
+                        search: { path: '' },
                       }),
                   )
                 }
               >
-                <div className="flex items-center gap-2.5">
-                  <KeyRound className="size-3.5 text-accent" />
-                  <span className="font-medium">{app}</span>
-                  <span className="font-mono text-[10px] text-fg-subtle">{mount}/</span>
-                </div>
-                <span className="text-[10px] text-fg-muted">Matrix</span>
+                <span>{kvMounts.length > 1 ? `Browse ${m.mount}/` : 'Browse KV'}</span>
+                {kvMounts.length > 1 ? (
+                  <span className="shrink-0 font-mono text-xs text-fg-subtle">{m.mount}/</span>
+                ) : null}
               </CommandItem>
             ))}
-          </CommandGroup>
-        ) : null}
-
-        <CommandGroup heading="Navigation">
-          <CommandItem
-            value="dashboard overview home"
-            onSelect={() => runAndClose(() => void navigate({ to: '/' }))}
-          >
-            <div className="flex items-center gap-2.5">
-              <LayoutDashboard className="size-3.5 text-fg-muted" />
-              <span>Control Plane Overview</span>
-            </div>
-          </CommandItem>
-          {kvMounts.map((m) => (
             <CommandItem
-              key={`browse-${m.mount}`}
-              value={`kv browser tree ${m.mount}`}
+              value="access control policies capabilities token"
               onSelect={() =>
-                runAndClose(
-                  () =>
-                    void navigate({
-                      to: '/kv/$mount/browse',
-                      params: { mount: m.mount },
-                      search: { path: '' },
-                    }),
-                )
+                runAndClose(() => void navigate({ to: '/access', search: { tab: 'capabilities' } }))
               }
             >
-              <div className="flex items-center gap-2.5">
-                <FolderTree className="size-3.5 text-info" />
-                <span>KV Tree Browser ({m.mount}/)</span>
-              </div>
+              <span>Access control</span>
             </CommandItem>
-          ))}
-          <CommandItem
-            value="access capabilities policies token rbac"
-            onSelect={() =>
-              runAndClose(() => void navigate({ to: '/access', search: { tab: 'capabilities' } }))
-            }
-          >
-            <div className="flex items-center gap-2.5">
-              <ShieldCheck className="size-3.5 text-accent" />
-              <span>Capabilities Tester & RBAC Policies</span>
-            </div>
-          </CommandItem>
-        </CommandGroup>
+            <CommandItem
+              value="renew token lease refresh"
+              onSelect={() => runAndClose(onRenewToken)}
+            >
+              <span>Renew token</span>
+            </CommandItem>
+            <CommandItem value="toggle theme dark light" onSelect={() => runAndClose(toggleTheme)}>
+              <span>Switch to {theme === 'dark' ? 'light' : 'dark'} theme</span>
+            </CommandItem>
+            <CommandItem
+              value="keyboard shortcuts help"
+              onSelect={() => runAndClose(onOpenShortcuts)}
+            >
+              <span>Keyboard shortcuts</span>
+              <Kbd>?</Kbd>
+            </CommandItem>
+            <CommandItem value="sign out log out" onSelect={handleSignOut}>
+              <span>Sign out</span>
+            </CommandItem>
+          </CommandGroup>
+        </CommandList>
+      </CommandDialog>
 
-        {transitMounts.length > 0 || pkiMounts.length > 0 || dbMounts.length > 0 ? (
-          <>
-            <CommandSeparator />
-            <CommandGroup heading="Secrets Engines">
-              {transitMounts.map((m) => (
-                <CommandItem
-                  key={`transit-${m.mount}`}
-                  value={`transit crypto encrypt ${m.mount}`}
-                  onSelect={() =>
-                    runAndClose(
-                      () =>
-                        void navigate({
-                          to: '/engines/transit/$mount',
-                          params: { mount: m.mount },
-                        }),
-                    )
-                  }
-                >
-                  <div className="flex items-center gap-2.5">
-                    <FileCode2 className="size-3.5 text-env-dev" />
-                    <span>Transit Crypto ({m.mount}/)</span>
-                  </div>
-                </CommandItem>
-              ))}
-              {pkiMounts.map((m) => (
-                <CommandItem
-                  key={`pki-${m.mount}`}
-                  value={`pki certificates tls ${m.mount}`}
-                  onSelect={() =>
-                    runAndClose(
-                      () =>
-                        void navigate({
-                          to: '/engines/pki/$mount',
-                          params: { mount: m.mount },
-                        }),
-                    )
-                  }
-                >
-                  <div className="flex items-center gap-2.5">
-                    <Stamp className="size-3.5 text-env-staging" />
-                    <span>PKI Certificates ({m.mount}/)</span>
-                  </div>
-                </CommandItem>
-              ))}
-              {dbMounts.map((m) => (
-                <CommandItem
-                  key={`db-${m.mount}`}
-                  value={`database dynamic credentials postgres ${m.mount}`}
-                  onSelect={() =>
-                    runAndClose(
-                      () =>
-                        void navigate({
-                          to: '/engines/database/$mount',
-                          params: { mount: m.mount },
-                        }),
-                    )
-                  }
-                >
-                  <div className="flex items-center gap-2.5">
-                    <Database className="size-3.5 text-accent" />
-                    <span>Database Dynamic Creds ({m.mount}/)</span>
-                  </div>
-                </CommandItem>
-              ))}
-            </CommandGroup>
-          </>
-        ) : null}
-
-        <CommandSeparator />
-        <CommandGroup heading="Actions">
-          <CommandItem value="renew token lease refresh" onSelect={() => runAndClose(onRenewToken)}>
-            <div className="flex items-center gap-2.5">
-              <RefreshCw className="size-3.5 text-fg-muted" />
-              <span>Renew Active Token Lease</span>
-            </div>
-          </CommandItem>
-          <CommandItem value="toggle theme dark light" onSelect={() => runAndClose(toggleTheme)}>
-            <div className="flex items-center gap-2.5">
-              {theme === 'dark' ? <Sun className="size-3.5" /> : <Moon className="size-3.5" />}
-              <span>Switch to {theme === 'dark' ? 'Light' : 'Dark'} Theme</span>
-            </div>
-          </CommandItem>
-          <CommandItem
-            value="keyboard shortcuts help"
-            onSelect={() => runAndClose(onOpenShortcuts)}
-          >
-            <div className="flex items-center gap-2.5">
-              <span>Keyboard Shortcuts</span>
-            </div>
-            <Kbd>?</Kbd>
-          </CommandItem>
-        </CommandGroup>
-      </CommandList>
-    </CommandDialog>
+      <NewApplicationDialog
+        open={newAppOpen}
+        onOpenChange={setNewAppOpen}
+        mounts={kvMounts.map((m) => normalizeMountPath(m.mount))}
+        defaultMount={normalizeMountPath(kvMounts[0]?.mount ?? 'secret')}
+        existingApps={(m) => appsByMount.find((g) => normalizeMountPath(g.mount) === m)?.apps ?? []}
+      />
+    </>
   )
 }

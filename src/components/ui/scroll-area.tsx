@@ -16,7 +16,7 @@ export function ScrollArea({
         orientation="vertical"
         className="flex w-2 touch-none p-0.5 select-none"
       >
-        <BaseScrollArea.Thumb className="relative flex-1 rounded-full bg-hairline-strong" />
+        <BaseScrollArea.Thumb className="relative flex-1 rounded-full bg-fg-subtle/30" />
       </BaseScrollArea.Scrollbar>
       <BaseScrollArea.Corner />
     </BaseScrollArea.Root>

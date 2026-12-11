@@ -21,5 +21,5 @@
       "@/*": ["./src/*"]
     }
   },
-  "include": ["src", "docker", "vite.config.ts"]
+  "include": ["src", "scripts", "docker", "vite.config.ts"]
 }

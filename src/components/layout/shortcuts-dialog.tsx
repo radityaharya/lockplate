@@ -1,29 +1,33 @@
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogHeader,
-  DialogTitle,
-} from '@/components/ui/dialog'
+import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Kbd } from '@/components/ui/kbd'
 
 const SHORTCUT_GROUPS = [
   {
-    title: 'Global Navigation',
+    title: 'Global',
     items: [
-      { keys: ['⌘/Ctrl', 'K'], label: 'Open Command Palette' },
-      { keys: ['?'], label: 'Toggle Keyboard Shortcuts' },
-      { keys: ['Esc'], label: 'Close Active Drawer or Modal' },
+      { keys: ['⌘K'], label: 'Command palette' },
+      { keys: ['⌘B'], label: 'Toggle sidebar' },
+      { keys: ['?'], label: 'Keyboard shortcuts' },
+      { keys: ['Esc'], label: 'Close' },
     ],
   },
   {
-    title: 'Multi-Env Matrix',
+    title: 'Navigation',
     items: [
-      { keys: ['/'], label: 'Focus Matrix Key Filter' },
-      { keys: ['⌘/Ctrl', 'Shift', 'R'], label: 'Reveal / Mask All Secret Values' },
-      { keys: ['⌘/Ctrl', 'N'], label: 'Add New Secret Key' },
-      { keys: ['⌘/Ctrl', 'I'], label: 'Open .env / JSON Import Wizard' },
-      { keys: ['⌘/Ctrl', 'S'], label: 'Review & Commit Staged Changes' },
+      { keys: ['↑', '↓'], label: 'Move in lists' },
+      { keys: ['Enter'], label: 'Open selected' },
+    ],
+  },
+  {
+    title: 'Secrets table',
+    items: [
+      { keys: ['/'], label: 'Filter keys' },
+      { keys: ['⌘⇧R'], label: 'Reveal all values' },
+      { keys: ['⌘N'], label: 'New secret' },
+      { keys: ['⌘S'], label: 'Commit changes' },
+      { keys: ['⌘I'], label: 'Import .env' },
+      { keys: ['Enter'], label: 'Edit cell' },
+      { keys: ['Esc'], label: 'Cancel edit' },
     ],
   },
 ]
@@ -37,34 +41,27 @@ export function ShortcutsDialog({
 }) {
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-md">
-        <DialogHeader>
-          <DialogTitle>Keyboard Shortcuts</DialogTitle>
-          <DialogDescription>
-            Powered by TanStack Hotkeys with platform-aware modifier bindings.
-          </DialogDescription>
+      <DialogContent className="max-w-lg">
+        <DialogHeader className="mb-5">
+          <DialogTitle>Keyboard shortcuts</DialogTitle>
         </DialogHeader>
-        <div className="space-y-5">
+        <div className="grid gap-x-10 gap-y-6 sm:grid-cols-2">
           {SHORTCUT_GROUPS.map((group) => (
-            <div key={group.title} className="space-y-2">
-              <h4 className="text-[11px] font-semibold tracking-wider text-fg-subtle uppercase">
-                {group.title}
-              </h4>
-              <div className="divide-y divide-hairline rounded-xl border border-hairline bg-canvas/50">
-                {group.items.map((item) => (
-                  <div
-                    key={item.label}
-                    className="flex items-center justify-between px-3 py-2 text-xs"
-                  >
-                    <span className="text-fg-muted">{item.label}</span>
-                    <div className="flex items-center gap-1">
-                      {item.keys.map((k) => (
-                        <Kbd key={k}>{k}</Kbd>
-                      ))}
-                    </div>
+            <div key={group.title} className="flex flex-col gap-1">
+              <h3 className="pb-1 text-sm font-medium text-fg">{group.title}</h3>
+              {group.items.map((item) => (
+                <div
+                  key={item.label}
+                  className="flex h-8 items-center justify-between gap-4 border-b border-hairline last:border-b-0"
+                >
+                  <span className="text-sm text-fg-muted">{item.label}</span>
+                  <div className="flex shrink-0 items-center gap-1">
+                    {item.keys.map((k) => (
+                      <Kbd key={k}>{k}</Kbd>
+                    ))}
                   </div>
-                ))}
-              </div>
+                </div>
+              ))}
             </div>
           ))}
         </div>

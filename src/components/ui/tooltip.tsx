@@ -8,7 +8,7 @@ export const TooltipTrigger = BaseTooltip.Trigger
 
 export function TooltipContent({
   className,
-  sideOffset = 6,
+  sideOffset = 4,
   ...props
 }: React.ComponentProps<typeof BaseTooltip.Popup> & { sideOffset?: number }) {
   return (
@@ -16,7 +16,7 @@ export function TooltipContent({
       <BaseTooltip.Positioner sideOffset={sideOffset} className="z-50">
         <BaseTooltip.Popup
           className={cn(
-            'rounded-lg border border-hairline-strong bg-surface-elevated px-2.5 py-1 text-[11px] font-medium text-fg shadow-lg outline-none',
+            'rounded-md border border-hairline-strong bg-surface-elevated px-2 py-1 text-xs text-fg shadow-float outline-none',
             className,
           )}
           {...props}

@@ -119,9 +119,9 @@ export function EnvExportMenu({
       </DropdownMenuTrigger>
 
       <DropdownMenuContent align="end" className="w-56">
-        <div className="flex items-center justify-between px-2.5 py-1.5 text-[11px] text-fg-muted">
+        <div className="flex items-center justify-between px-2.5 py-1.5 text-2xs text-fg-muted">
           <span className="truncate font-mono text-fg">{env || 'secret'}</span>
-          <span className="shrink-0 font-mono text-[10px] text-fg-subtle tabular-nums">
+          <span className="shrink-0 font-mono text-2xs text-fg-subtle tabular-nums">
             {keyCount} {keyCount === 1 ? 'key' : 'keys'}
           </span>
         </div>
@@ -132,17 +132,17 @@ export function EnvExportMenu({
           <DropdownMenuItem onClick={() => void handleCopy('dotenv')}>
             <Copy className="size-3.5 text-fg-muted" />
             <span className="flex-1">Copy as .env</span>
-            <span className="font-mono text-[10px] text-fg-subtle">KEY=val</span>
+            <span className="font-mono text-2xs text-fg-subtle">KEY=val</span>
           </DropdownMenuItem>
           <DropdownMenuItem onClick={() => void handleCopy('json')}>
             <FileJson className="size-3.5 text-info" />
             <span className="flex-1">Copy as .json</span>
-            <span className="font-mono text-[10px] text-fg-subtle">{'{}'}</span>
+            <span className="font-mono text-2xs text-fg-subtle">{'{}'}</span>
           </DropdownMenuItem>
           <DropdownMenuItem onClick={() => void handleCopy('shell')}>
             <Terminal className="size-3.5 text-accent" />
             <span className="flex-1">Copy as Shell export</span>
-            <span className="font-mono text-[10px] text-fg-subtle">sh</span>
+            <span className="font-mono text-2xs text-fg-subtle">sh</span>
           </DropdownMenuItem>
         </DropdownMenuGroup>
 

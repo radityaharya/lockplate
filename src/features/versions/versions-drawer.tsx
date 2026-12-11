@@ -9,7 +9,6 @@ import {
   EyeOff,
   Flame,
   GitCompare,
-  History,
   RefreshCw,
   RotateCcw,
   Search,
@@ -38,14 +37,14 @@ import {
   SelectValue,
 } from '@/components/ui/select'
 import {
-  Sheet,
-  SheetBody,
-  SheetContent,
-  SheetDescription,
-  SheetHeader,
-  SheetTitle,
-} from '@/components/ui/sheet'
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog'
 import { Skeleton } from '@/components/ui/skeleton'
+import { EnvLabel } from '@/components/layout/page'
 import { Switch } from '@/components/ui/switch'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
 import { useOpenBaoClient } from '@/features/auth/auth-store'
@@ -110,6 +109,38 @@ function maskValue(value: string): string {
   return '•'.repeat(Math.min(Math.max(value.length, 6), 24))
 }
 
+export interface VersionHistoryPanelProps {
+  mount: string
+  path: string
+  envLabel?: string
+  initialVersionA?: number
+  initialVersionB?: number
+}
+
+export function VersionHistoryPanel({
+  mount,
+  path,
+  envLabel,
+  initialVersionA,
+  initialVersionB,
+}: VersionHistoryPanelProps) {
+  const cleanMount = normalizeMountPath(mount)
+  const cleanPath = normalizeSubPath(path)
+  return (
+    <TooltipProvider>
+      <VersionsDrawerBody
+        key={`${cleanMount}:${cleanPath}:${initialVersionA ?? ''}:${initialVersionB ?? ''}`}
+        cleanMount={cleanMount}
+        cleanPath={cleanPath}
+        envLabel={envLabel}
+        initialVersionA={initialVersionA}
+        initialVersionB={initialVersionB}
+      />
+    </TooltipProvider>
+  )
+}
+
+/** Kept for the KV browser, which has no page tab for history. */
 export function VersionsDrawer({
   open,
   onOpenChange,
@@ -119,26 +150,26 @@ export function VersionsDrawer({
   initialVersionA,
   initialVersionB,
 }: VersionsDrawerProps) {
-  const cleanMount = normalizeMountPath(mount)
-  const cleanPath = normalizeSubPath(path)
-
   return (
-    <TooltipProvider>
-      <Sheet open={open} onOpenChange={onOpenChange}>
-        <SheetContent className="max-w-4xl">
-          {open ? (
-            <VersionsDrawerBody
-              key={`${cleanMount}:${cleanPath}:${initialVersionA ?? ''}:${initialVersionB ?? ''}`}
-              cleanMount={cleanMount}
-              cleanPath={cleanPath}
-              envLabel={envLabel}
-              initialVersionA={initialVersionA}
-              initialVersionB={initialVersionB}
-            />
-          ) : null}
-        </SheetContent>
-      </Sheet>
-    </TooltipProvider>
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent className="max-h-[92vh] max-w-5xl overflow-y-auto">
+        <DialogHeader>
+          <DialogTitle>Version history</DialogTitle>
+          <DialogDescription className="font-mono">
+            {normalizeMountPath(mount)}/{normalizeSubPath(path)}
+          </DialogDescription>
+        </DialogHeader>
+        {open ? (
+          <VersionHistoryPanel
+            mount={mount}
+            path={path}
+            envLabel={envLabel}
+            initialVersionA={initialVersionA}
+            initialVersionB={initialVersionB}
+          />
+        ) : null}
+      </DialogContent>
+    </Dialog>
   )
 }
 
@@ -405,88 +436,65 @@ function VersionsDrawerBody({
 
   return (
     <>
-      <SheetHeader>
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex min-w-0 items-center gap-2">
-            <div className="flex size-7 shrink-0 items-center justify-center rounded-lg border border-accent/35 bg-accent-soft text-accent">
-              <History className="size-3.5" />
-            </div>
-            <SheetTitle className="truncate">Version History &amp; Diff</SheetTitle>
-            {envTone ? (
-              <span
-                className={cn(
-                  'inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 font-mono text-[11px] font-medium',
-                  envTone.badge,
-                )}
-              >
-                <span className={cn('size-1.5 rounded-full', envTone.dot)} />
-                {envTone.label}
-              </span>
-            ) : null}
-          </div>
-
-          <div className="flex items-center gap-1.5">
-            {metadataQuery.data ? (
-              <>
-                <Badge variant="default" className="font-mono">
-                  latest v{currentVersion}
-                </Badge>
-                {metadataQuery.data.cas_required ? (
-                  <Badge variant="info">CAS enforced</Badge>
-                ) : null}
-                {metadataQuery.data.max_versions > 0 ? (
-                  <Badge variant="secondary" className="font-mono">
-                    max {metadataQuery.data.max_versions}
-                  </Badge>
-                ) : null}
-              </>
-            ) : null}
-            <Button
-              size="icon-sm"
-              variant="ghost"
-              onClick={() => void metadataQuery.refetch()}
-              disabled={metadataQuery.isFetching}
-              title="Refresh version metadata"
-            >
-              <RefreshCw className={cn('size-3.5', metadataQuery.isFetching && 'animate-spin')} />
-            </Button>
-          </div>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex min-w-0 items-center gap-2">
+          <p className="truncate font-mono text-xs text-fg-subtle">
+            {cleanMount}/{cleanPath}
+          </p>
+          {envTone ? <EnvLabel env={envLabel ?? ''} /> : null}
         </div>
-        <SheetDescription className="truncate font-mono text-[11px]">
-          {cleanMount}/{cleanPath}
-        </SheetDescription>
-      </SheetHeader>
+        <div className="flex items-center gap-2">
+          {metadataQuery.data ? (
+            <span className="font-mono text-2xs text-fg-muted tabular-nums">
+              latest v{currentVersion}
+              {metadataQuery.data.max_versions > 0
+                ? ` · max ${metadataQuery.data.max_versions}`
+                : ''}
+              {metadataQuery.data.cas_required ? ' · CAS required' : ''}
+            </span>
+          ) : null}
+          <Button
+            size="icon-sm"
+            variant="ghost"
+            onClick={() => void metadataQuery.refetch()}
+            disabled={metadataQuery.isFetching}
+            title="Refresh version metadata"
+          >
+            <RefreshCw className={cn('size-3.5', metadataQuery.isFetching && 'animate-spin')} />
+          </Button>
+        </div>
+      </div>
 
-      <SheetBody className="flex flex-col gap-5 overflow-y-auto">
+      <div className="flex flex-col gap-5">
         {/* Version Timeline Section */}
         <section className="space-y-2.5">
           <div className="flex items-center justify-between">
-            <h3 className="flex items-center gap-1.5 text-xs font-semibold tracking-wide text-fg-muted uppercase">
+            <h3 className="flex items-center gap-1.5 text-sm font-medium text-fg">
               <Clock className="size-3.5 text-accent" />
-              Version Timeline ({versions.length})
+              Versions ({versions.length})
             </h3>
-            <span className="text-[11px] text-fg-subtle">
+            <span className="text-2xs text-fg-subtle">
               Rollback writes a new version with CAS v{currentVersion}
             </span>
           </div>
 
           {metadataQuery.isLoading ? (
             <div className="space-y-2">
-              <Skeleton className="h-12 w-full rounded-xl" />
-              <Skeleton className="h-12 w-full rounded-xl" />
-              <Skeleton className="h-12 w-full rounded-xl" />
+              <Skeleton className="h-12 w-full rounded-lg" />
+              <Skeleton className="h-12 w-full rounded-lg" />
+              <Skeleton className="h-12 w-full rounded-lg" />
             </div>
           ) : metadataQuery.isError ? (
-            <div className="rounded-xl border border-danger/35 bg-danger/10 p-4 text-xs text-danger">
+            <div className="rounded-lg border border-danger/35 bg-danger/10 p-4 text-xs text-danger">
               Failed to load KV metadata:{' '}
               {metadataQuery.error instanceof Error ? metadataQuery.error.message : 'Unknown error'}
             </div>
           ) : versions.length === 0 ? (
-            <div className="rounded-xl border border-hairline bg-canvas/50 p-6 text-center text-xs text-fg-muted">
+            <div className="rounded-lg border border-hairline bg-canvas p-6 text-center text-xs text-fg-muted">
               No versions found for this secret path.
             </div>
           ) : (
-            <ScrollArea className="max-h-60 rounded-xl border border-hairline bg-canvas/50">
+            <ScrollArea className="max-h-60 rounded-lg border border-hairline bg-canvas">
               <div className="divide-y divide-hairline/70">
                 {versions.map((row) => {
                   const isLatest = row.version === currentVersion
@@ -499,7 +507,7 @@ function VersionsDrawerBody({
                     <div
                       key={row.version}
                       className={cn(
-                        'flex flex-wrap items-center justify-between gap-3 px-3.5 py-2.5 transition-colors hover:bg-surface-elevated/45',
+                        'flex flex-wrap items-center justify-between gap-3 px-3.5 py-2.5 transition-colors hover:bg-surface-elevated',
                         (isSelectedA || isSelectedB) && 'bg-accent-soft/25',
                       )}
                     >
@@ -514,21 +522,21 @@ function VersionsDrawerBody({
                         <div className="min-w-0">
                           <div className="flex flex-wrap items-center gap-1.5">
                             {isLatest ? (
-                              <Badge variant="success" className="text-[10px]">
+                              <Badge variant="success" className="text-2xs">
                                 Latest
                               </Badge>
                             ) : null}
                             {row.destroyed ? (
-                              <Badge variant="danger" className="text-[10px]">
+                              <Badge variant="danger" className="text-2xs">
                                 Destroyed
                               </Badge>
                             ) : row.isDeleted ? (
-                              <Badge variant="warning" className="text-[10px]">
+                              <Badge variant="warning" className="text-2xs">
                                 Deleted
                               </Badge>
                             ) : null}
                             <Tooltip>
-                              <TooltipTrigger className="cursor-default font-mono text-[11px] text-fg-muted hover:text-fg">
+                              <TooltipTrigger className="cursor-default font-mono text-2xs text-fg-muted hover:text-fg">
                                 {formatRelativeTime(row.createdTime)}
                               </TooltipTrigger>
                               <TooltipContent>
@@ -551,7 +559,7 @@ function VersionsDrawerBody({
                             type="button"
                             onClick={() => setOverrideA(row.version)}
                             className={cn(
-                              'cursor-pointer rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold transition-colors',
+                              'cursor-pointer rounded px-1.5 py-0.5 font-mono text-2xs font-semibold transition-colors',
                               isSelectedA ? 'bg-info/25 text-info' : 'text-fg-subtle hover:text-fg',
                             )}
                             title={`Compare v${row.version} as Base (A)`}
@@ -562,7 +570,7 @@ function VersionsDrawerBody({
                             type="button"
                             onClick={() => setOverrideB(row.version)}
                             className={cn(
-                              'cursor-pointer rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold transition-colors',
+                              'cursor-pointer rounded px-1.5 py-0.5 font-mono text-2xs font-semibold transition-colors',
                               isSelectedB
                                 ? 'bg-accent/25 text-accent'
                                 : 'text-fg-subtle hover:text-fg',
@@ -651,18 +659,18 @@ function VersionsDrawerBody({
           )}
         </section>
 
-        {/* Side-by-Side Diff Viewer */}
+        {/* Diff Viewer */}
         <section className="flex min-h-0 flex-1 flex-col space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <h3 className="flex items-center gap-1.5 text-xs font-semibold tracking-wide text-fg-muted uppercase">
+            <h3 className="flex items-center gap-1.5 text-sm font-medium text-fg">
               <GitCompare className="size-3.5 text-info" />
-              Side-by-Side Diff
+              Diff
             </h3>
 
             {/* Version A vs B Dropdowns */}
             <div className="flex flex-wrap items-center gap-2">
               <div className="flex items-center gap-1.5">
-                <span className="rounded bg-info/15 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-info">
+                <span className="rounded bg-info/15 px-1.5 py-0.5 font-mono text-2xs font-semibold text-info">
                   A
                 </span>
                 <Select
@@ -672,7 +680,7 @@ function VersionsDrawerBody({
                   }}
                   disabled={versions.length === 0}
                 >
-                  <SelectTrigger className="h-7.5 w-32 font-mono text-xs">
+                  <SelectTrigger className="h-7 w-32 font-mono text-xs">
                     <SelectValue placeholder="Version A" />
                   </SelectTrigger>
                   <SelectContent>
@@ -697,7 +705,7 @@ function VersionsDrawerBody({
               </Button>
 
               <div className="flex items-center gap-1.5">
-                <span className="rounded bg-accent/15 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-accent">
+                <span className="rounded bg-accent/15 px-1.5 py-0.5 font-mono text-2xs font-semibold text-accent">
                   B
                 </span>
                 <Select
@@ -707,7 +715,7 @@ function VersionsDrawerBody({
                   }}
                   disabled={versions.length === 0}
                 >
-                  <SelectTrigger className="h-7.5 w-32 font-mono text-xs">
+                  <SelectTrigger className="h-7 w-32 font-mono text-xs">
                     <SelectValue placeholder="Version B" />
                   </SelectTrigger>
                   <SelectContent>
@@ -724,7 +732,7 @@ function VersionsDrawerBody({
           </div>
 
           {/* Diff Filter Bar */}
-          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-hairline bg-canvas/60 p-2">
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-hairline bg-canvas p-2">
             <div className="flex flex-wrap items-center gap-1">
               {(
                 [
@@ -740,14 +748,14 @@ function VersionsDrawerBody({
                   type="button"
                   onClick={() => setDiffFilter(key)}
                   className={cn(
-                    'inline-flex cursor-pointer items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium transition-colors',
+                    'inline-flex cursor-pointer items-center gap-1 rounded-md px-2 py-1 text-2xs font-medium transition-colors',
                     diffFilter === key
-                      ? 'bg-surface-elevated text-fg shadow-xs'
+                      ? 'bg-surface-elevated text-fg '
                       : 'text-fg-muted hover:text-fg',
                   )}
                 >
                   <span>{label}</span>
-                  <span className="font-mono text-[10px] text-fg-subtle tabular-nums">
+                  <span className="font-mono text-2xs text-fg-subtle tabular-nums">
                     {diffCounts[key]}
                   </span>
                 </button>
@@ -761,10 +769,10 @@ function VersionsDrawerBody({
                   value={searchText}
                   onChange={(e) => setSearchText(e.target.value)}
                   placeholder="Filter keys…"
-                  className="h-7.5 pl-8 font-mono text-xs"
+                  className="h-7 pl-8 font-mono text-xs"
                 />
               </div>
-              <label className="flex cursor-pointer items-center gap-1.5 text-[11px] text-fg-muted select-none">
+              <label className="flex cursor-pointer items-center gap-1.5 text-2xs text-fg-muted select-none">
                 <Switch
                   size="sm"
                   checked={revealed}
@@ -782,7 +790,7 @@ function VersionsDrawerBody({
 
           {/* Warnings for unavailable selected versions */}
           {(versionAMeta && !versionAMeta.isActive) || (versionBMeta && !versionBMeta.isActive) ? (
-            <div className="flex items-start gap-2 rounded-xl border border-warning/35 bg-warning/10 px-3.5 py-2.5 text-xs text-warning">
+            <div className="flex items-start gap-2 rounded-lg border border-warning/35 bg-warning/10 px-3.5 py-2.5 text-xs text-warning">
               <AlertTriangle className="mt-0.5 size-4 shrink-0" />
               <div>
                 {versionAMeta && !versionAMeta.isActive ? (
@@ -804,17 +812,15 @@ function VersionsDrawerBody({
           ) : null}
 
           {/* Diff Table */}
-          <div className="overflow-hidden rounded-xl border border-hairline bg-canvas/50">
-            <div className="grid grid-cols-[minmax(140px,1.1fr)_1fr_1fr] border-b border-hairline bg-surface-elevated/60 px-3 py-2 text-[11px] font-semibold tracking-wide text-fg-muted uppercase">
+          <div className="overflow-hidden rounded-lg border border-hairline bg-canvas">
+            <div className="grid grid-cols-[minmax(140px,1.1fr)_1fr_1fr] border-b border-hairline bg-surface-elevated px-3 py-2 text-2xs font-medium text-fg-muted">
               <div>Key</div>
               <div className="flex items-center gap-1.5">
-                <span className="rounded bg-info/15 px-1 font-mono text-[10px] text-info">A</span>
+                <span className="rounded bg-info/15 px-1 font-mono text-2xs text-info">A</span>
                 <span className="font-mono">{versionA !== undefined ? `v${versionA}` : '—'}</span>
               </div>
               <div className="flex items-center gap-1.5">
-                <span className="rounded bg-accent/15 px-1 font-mono text-[10px] text-accent">
-                  B
-                </span>
+                <span className="rounded bg-accent/15 px-1 font-mono text-2xs text-accent">B</span>
                 <span className="font-mono">{versionB !== undefined ? `v${versionB}` : '—'}</span>
               </div>
             </div>
@@ -852,7 +858,7 @@ function VersionsDrawerBody({
                       </div>
                     </div>
 
-                    <div className="min-w-0 rounded-md border border-hairline/60 bg-canvas/70 px-2.5 py-1.5 font-mono text-[11px] break-all whitespace-pre-wrap">
+                    <div className="min-w-0 rounded-md border border-hairline/60 bg-canvas px-2.5 py-1.5 font-mono text-2xs break-all whitespace-pre-wrap">
                       {row.valueA !== undefined ? (
                         <span
                           className={cn(
@@ -870,7 +876,7 @@ function VersionsDrawerBody({
                       )}
                     </div>
 
-                    <div className="min-w-0 rounded-md border border-hairline/60 bg-canvas/70 px-2.5 py-1.5 font-mono text-[11px] break-all whitespace-pre-wrap">
+                    <div className="min-w-0 rounded-md border border-hairline/60 bg-canvas px-2.5 py-1.5 font-mono text-2xs break-all whitespace-pre-wrap">
                       {row.valueB !== undefined ? (
                         <span
                           className={cn(
@@ -893,7 +899,7 @@ function VersionsDrawerBody({
             )}
           </div>
         </section>
-      </SheetBody>
+      </div>
 
       {/* Production Confirmation for Rollback / Soft Delete */}
       <AlertDialog
@@ -997,25 +1003,25 @@ function DiffStatusBadge({ status }: { status: DiffStatus }) {
   switch (status) {
     case 'added':
       return (
-        <Badge variant="success" className="text-[10px]">
+        <Badge variant="success" className="text-2xs">
           + Added
         </Badge>
       )
     case 'removed':
       return (
-        <Badge variant="danger" className="text-[10px]">
+        <Badge variant="danger" className="text-2xs">
           − Removed
         </Badge>
       )
     case 'changed':
       return (
-        <Badge variant="warning" className="text-[10px]">
+        <Badge variant="warning" className="text-2xs">
           ~ Changed
         </Badge>
       )
     case 'unchanged':
       return (
-        <Badge variant="outline" className="text-[10px]">
+        <Badge variant="outline" className="text-2xs">
           = Same
         </Badge>
       )

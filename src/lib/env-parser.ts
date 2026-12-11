@@ -5,134 +5,210 @@ export interface EnvParseWarning {
   message: string
 }
 
+/** An assignment that is present but commented out, e.g. `# OLD_KEY=value`. */
+export interface CommentedEnvEntry {
+  line: number
+  key: string
+  value: string
+}
+
 export interface EnvParseResult {
   entries: Record<string, string>
   warnings: EnvParseWarning[]
+  /** Commented-out assignments, surfaced so the user can opt in to importing them. */
+  commented?: CommentedEnvEntry[]
 }
 
 export type ExportFormat = 'dotenv' | 'json' | 'shell'
 
+const KEY_RE = /^[A-Za-z_][A-Za-z0-9_.-]*$/
+const EXPORT_RE = /^export[ \t]+/
+const BRACED_REF_RE = /\$\{([A-Za-z_][A-Za-z0-9_]*)(?::?[-=?+][^}]*)?\}/g
+/** `# KEY=value` / `#export KEY="v"` — only when the left side is a real key, so prose comments don't match. */
+const COMMENTED_ASSIGNMENT_RE = /^#+[ \t]*(?:export[ \t]+)?([A-Za-z_][A-Za-z0-9_.-]*)[ \t]*=(.*)$/
+
+const isHSpace = (ch: string | undefined) => ch === ' ' || ch === '\t'
+
+/** Value of a single-line `KEY=value` remainder: strips matching quotes or an inline comment. */
+function parseSingleLineValue(raw: string): string {
+  const v = raw.trim()
+  const q = v[0]
+  if ((q === '"' || q === "'" || q === '`') && v.length > 1) {
+    const close = v.indexOf(q, 1)
+    if (close > 0) return v.slice(1, close)
+  }
+  const hash = v.search(/[ \t]#/)
+  return (hash >= 0 ? v.slice(0, hash) : v).trimEnd()
+}
+
+/**
+ * Parse a `.env` file. Follows dotenv semantics with defensive recovery:
+ *  - `#` lines are comments; commented-out assignments are reported in `commented`.
+ *  - `export KEY=v`, `KEY: v`, CRLF / CR line endings and a UTF-8 BOM are accepted.
+ *  - Double quotes support escapes and multi-line values; single quotes are literal.
+ *  - Unquoted values end at an inline comment (`#` preceded by whitespace).
+ *  - Invalid keys are skipped (never imported) with a warning.
+ *  - An unterminated quote only affects its own line instead of swallowing the rest of the file.
+ */
 export function parseDotEnv(input: string): EnvParseResult {
   const entries: Record<string, string> = {}
   const warnings: EnvParseWarning[] = []
-  const normalized = input.replace(/\r\n/g, '\n')
+  const commented: CommentedEnvEntry[] = []
+  const src = input.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n')
+  const len = src.length
 
   let i = 0
   let line = 1
-  const len = normalized.length
+
+  const lineEnd = (from: number) => {
+    const nl = src.indexOf('\n', from)
+    return nl === -1 ? len : nl
+  }
+  const nextLine = (from: number) => {
+    const end = lineEnd(from)
+    i = end < len ? end + 1 : len
+    line++
+  }
 
   while (i < len) {
-    // Skip leading horizontal whitespace
-    while (i < len && (normalized[i] === ' ' || normalized[i] === '\t')) i++
+    while (i < len && isHSpace(src[i])) i++
     if (i >= len) break
-
-    if (normalized[i] === '\n') {
-      i++
-      line++
-      continue
-    }
-
-    // Comment line
-    if (normalized[i] === '#') {
-      while (i < len && normalized[i] !== '\n') i++
+    if (src[i] === '\n') {
+      nextLine(i)
       continue
     }
 
     const startLine = line
-    // Read until '=' or '\n'
-    let rawLeft = ''
-    while (i < len && normalized[i] !== '=' && normalized[i] !== '\n') {
-      rawLeft += normalized[i]
-      i++
-    }
+    const end = lineEnd(i)
+    const physical = src.slice(i, end)
 
-    if (i >= len || normalized[i] === '\n') {
-      if (rawLeft.trim()) {
-        warnings.push({ line: startLine, message: `Ignored line without '=': "${rawLeft.trim()}"` })
+    // ----- comment line (maybe a commented-out assignment)
+    if (physical.startsWith('#')) {
+      const m = COMMENTED_ASSIGNMENT_RE.exec(physical)
+      if (m?.[1]) {
+        commented.push({ line: startLine, key: m[1], value: parseSingleLineValue(m[2] ?? '') })
       }
-      if (normalized[i] === '\n') {
-        i++
-        line++
-      }
+      nextLine(i)
       continue
     }
 
-    // Consume '='
-    i++
-
-    let key = rawLeft.trim()
-    if (key.startsWith('export ')) {
-      key = key.slice(7).trim()
+    // ----- find separator: '=' normally, or ': ' (YAML-ish dotenv) when it comes first
+    const eq = physical.indexOf('=')
+    const colon = physical.search(/:[ \t]/)
+    const useColon = colon >= 0 && (eq === -1 || colon < eq)
+    const sepAt = useColon ? colon : eq
+    if (sepAt === -1) {
+      warnings.push({ line: startLine, message: `Ignored line without '=': "${physical.trim()}"` })
+      nextLine(i)
+      continue
     }
 
-    if (!key || !/^[A-Za-z_][A-Za-z0-9_.-]*$/.test(key)) {
-      warnings.push({ line: startLine, message: `Invalid key name "${key || rawLeft.trim()}"` })
+    let key = physical.slice(0, sepAt).trim().replace(EXPORT_RE, '').trim()
+    const keyValid = KEY_RE.test(key)
+    if (useColon && !keyValid) {
+      // `foo bar: baz` is prose, not a colon assignment.
+      warnings.push({ line: startLine, message: `Ignored line without '=': "${physical.trim()}"` })
+      nextLine(i)
+      continue
+    }
+    if (!keyValid) {
+      warnings.push({
+        line: startLine,
+        message: `Skipped invalid key name "${key || physical.slice(0, sepAt).trim()}"`,
+      })
     }
 
-    // Skip spaces after '='
-    while (i < len && (normalized[i] === ' ' || normalized[i] === '\t')) i++
+    // ----- value
+    i += sepAt + 1
+    let sawSpace = false
+    while (i < len && isHSpace(src[i])) {
+      i++
+      sawSpace = true
+    }
 
     let value = ''
-    const quote = normalized[i]
+    const quote = src[i]
     if (quote === '"' || quote === "'" || quote === '`') {
-      i++
+      // Scan for the closing quote (may span lines).
+      let j = i + 1
+      let buf = ''
       let closed = false
-      while (i < len) {
-        const ch = normalized[i]
-        if (quote === '"' && ch === '\\' && i + 1 < len) {
-          const next = normalized[i + 1]
-          if (next === 'n') value += '\n'
-          else if (next === 'r') value += '\r'
-          else if (next === 't') value += '\t'
-          else if (next === '"' || next === '\\' || next === '$') value += next
-          else value += `\\${next}`
-          i += 2
+      let linesSpanned = 0
+      while (j < len) {
+        const ch = src[j]!
+        if (quote === '"' && ch === '\\' && j + 1 < len) {
+          const next = src[j + 1]!
+          if (next === 'n') buf += '\n'
+          else if (next === 'r') buf += '\r'
+          else if (next === 't') buf += '\t'
+          else if (next === '"' || next === '\\' || next === '$') buf += next
+          else buf += `\\${next}`
+          j += 2
           continue
         }
         if (ch === quote) {
           closed = true
-          i++
+          j++
           break
         }
-        if (ch === '\n') line++
-        value += ch
-        i++
+        if (ch === '\n') linesSpanned++
+        buf += ch
+        j++
       }
-      if (!closed) {
-        warnings.push({ line: startLine, message: `Unterminated quote for key "${key}"` })
-      }
-      // Consume trailing inline comment / spaces up to newline
-      while (i < len && normalized[i] !== '\n') i++
-    } else {
-      let rawVal = ''
-      while (i < len && normalized[i] !== '\n') {
-        if (normalized[i] === '#' && (rawVal.endsWith(' ') || rawVal.endsWith('\t'))) {
-          while (i < len && normalized[i] !== '\n') i++
-          break
-        }
-        rawVal += normalized[i]
-        i++
-      }
-      value = rawVal.trimEnd()
-    }
 
-    if (key) {
-      if (key in entries) {
+      if (closed) {
+        value = buf
+        line += linesSpanned
+        const rest = src.slice(j, lineEnd(j))
+        const trimmedRest = rest.trim()
+        if (trimmedRest && !trimmedRest.startsWith('#')) {
+          warnings.push({
+            line: line,
+            message: `Ignored text after closing quote for "${key}": "${trimmedRest}"`,
+          })
+        }
+        i = j
+        nextLine(i)
+      } else {
+        // Recover: skip just this line (never import a half-quoted value, never swallow the file).
         warnings.push({
           line: startLine,
-          message: `Duplicate key "${key}" overwrote earlier value`,
+          message: `Skipped "${key}": unterminated quote — close it or remove the quote`,
+        })
+        nextLine(i)
+        continue
+      }
+    } else {
+      const rest = src.slice(i, lineEnd(i))
+      // `KEY= # note` → empty; `KEY=a #note` → "a"; `KEY=a#b` → "a#b"
+      if (rest.startsWith('#') && sawSpace) {
+        value = ''
+      } else {
+        const hash = rest.search(/[ \t]#/)
+        value = (hash >= 0 ? rest.slice(0, hash) : rest).trimEnd()
+      }
+      nextLine(i)
+    }
+
+    if (!keyValid) continue
+
+    if (quote !== "'") {
+      const refs = [...value.matchAll(BRACED_REF_RE)].map((m) => m[1])
+      if (refs.length > 0) {
+        warnings.push({
+          line: startLine,
+          message: `"${key}" references ${refs.map((r) => '${' + r + '}').join(', ')} — imported literally, not expanded`,
         })
       }
-      entries[key] = value
     }
 
-    if (i < len && normalized[i] === '\n') {
-      i++
-      line++
+    if (key in entries) {
+      warnings.push({ line: startLine, message: `Duplicate key "${key}" overwrote earlier value` })
     }
+    entries[key] = value
   }
 
-  return { entries, warnings }
+  return commented.length > 0 ? { entries, warnings, commented } : { entries, warnings }
 }
 
 const jsonImportSchema = z.record(
@@ -140,6 +216,7 @@ const jsonImportSchema = z.record(
   z.union([z.string(), z.number(), z.boolean(), z.null()]),
 )
 
+/** Strict flat-JSON parser (throws on nested values or non-objects). */
 export function parseJsonSecrets(input: string): EnvParseResult {
   const parsedJson = JSON.parse(input) as unknown
   const validated = jsonImportSchema.parse(parsedJson)
@@ -151,17 +228,48 @@ export function parseJsonSecrets(input: string): EnvParseResult {
   return { entries, warnings: [] }
 }
 
+/** Lenient JSON import: nested objects/arrays are kept as JSON text with a warning. */
+function parseJsonLenient(value: unknown): EnvParseResult {
+  const warnings: EnvParseWarning[] = []
+  const entries: Record<string, string> = {}
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+    warnings.push({
+      line: 1,
+      message: 'JSON must be an object of KEY: value pairs — nothing imported',
+    })
+    return { entries, warnings }
+  }
+  for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+    if (v === null || v === undefined) continue
+    if (!KEY_RE.test(k)) {
+      warnings.push({ line: 1, message: `Skipped invalid key name "${k}"` })
+      continue
+    }
+    if (typeof v === 'object') {
+      entries[k] = JSON.stringify(v)
+      warnings.push({ line: 1, message: `"${k}" is nested — stored as JSON text` })
+    } else {
+      entries[k] = String(v)
+    }
+  }
+  return { entries, warnings }
+}
+
 export function detectAndParseSecrets(input: string): {
   format: 'json' | 'dotenv'
   result: EnvParseResult
 } {
-  const trimmed = input.trim()
-  if (trimmed.startsWith('{')) {
+  const trimmed = input.replace(/^\uFEFF/, '').trim()
+  if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
+    let parsed: unknown
+    let ok = false
     try {
-      return { format: 'json', result: parseJsonSecrets(trimmed) }
+      parsed = JSON.parse(trimmed)
+      ok = true
     } catch {
-      // fall back to dotenv
+      // not JSON — fall back to dotenv below
     }
+    if (ok) return { format: 'json', result: parseJsonLenient(parsed) }
   }
   return { format: 'dotenv', result: parseDotEnv(input) }
 }

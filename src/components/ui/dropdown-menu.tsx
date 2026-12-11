@@ -9,7 +9,7 @@ export const DropdownMenuGroup = BaseMenu.Group
 
 export function DropdownMenuContent({
   className,
-  sideOffset = 6,
+  sideOffset = 4,
   align = 'end',
   ...props
 }: React.ComponentProps<typeof BaseMenu.Popup> & {
@@ -21,7 +21,7 @@ export function DropdownMenuContent({
       <BaseMenu.Positioner sideOffset={sideOffset} align={align} className="z-50">
         <BaseMenu.Popup
           className={cn(
-            'min-w-48 overflow-hidden rounded-xl border border-hairline-strong bg-surface-elevated p-1 text-fg shadow-xl outline-none',
+            'min-w-48 overflow-hidden rounded-lg border border-hairline-strong bg-surface-elevated p-1 text-fg shadow-float outline-none',
             className,
           )}
           {...props}
@@ -39,8 +39,8 @@ export function DropdownMenuItem({
   return (
     <BaseMenu.Item
       className={cn(
-        'flex cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs font-medium outline-none select-none data-[highlighted]:bg-surface-hover data-[disabled]:pointer-events-none data-[disabled]:opacity-40',
-        destructive ? 'text-danger data-[highlighted]:bg-danger/15' : 'text-fg',
+        'flex h-8 cursor-pointer items-center gap-2 rounded-sm px-2 text-sm outline-none select-none data-[highlighted]:bg-surface-hover data-[disabled]:pointer-events-none data-[disabled]:opacity-40 [&_svg]:size-4 [&_svg]:text-fg-subtle',
+        destructive ? 'text-danger data-[highlighted]:bg-danger/10 [&_svg]:text-danger' : 'text-fg',
         className,
       )}
       {...props}
@@ -56,7 +56,7 @@ export function DropdownMenuCheckboxItem({
   return (
     <BaseMenu.CheckboxItem
       className={cn(
-        'flex cursor-pointer items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-xs font-medium text-fg outline-none select-none data-[highlighted]:bg-surface-hover',
+        'flex h-8 cursor-pointer items-center justify-between gap-2 rounded-sm px-2 text-sm text-fg outline-none select-none data-[highlighted]:bg-surface-hover',
         className,
       )}
       {...props}
@@ -82,10 +82,7 @@ export function DropdownMenuLabel({
 }: React.ComponentProps<typeof BaseMenu.GroupLabel>) {
   return (
     <BaseMenu.GroupLabel
-      className={cn(
-        'px-2.5 py-1 text-[10px] font-semibold tracking-wider text-fg-subtle uppercase',
-        className,
-      )}
+      className={cn('px-2 pt-1.5 pb-1 text-xs font-medium text-fg-subtle', className)}
       {...props}
     />
   )

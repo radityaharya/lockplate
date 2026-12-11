@@ -35,6 +35,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog'
+import { Checkbox } from '@/components/ui/checkbox'
 import { Label } from '@/components/ui/label'
 import {
   Select,
@@ -49,6 +50,7 @@ import { useOpenBaoClient } from '@/features/auth/auth-store'
 import {
   detectAndParseSecrets,
   diffSecretImport,
+  type EnvParseResult,
   type SecretImportDiffItem,
 } from '@/lib/env-parser'
 import { OpenBaoError } from '@/lib/openbao/client'
@@ -89,6 +91,19 @@ function isSupportedImportFile(fileName: string): boolean {
     lower.endsWith('.json') ||
     lower.endsWith('.txt')
   )
+}
+
+/** Active entries plus any commented-out entries the user opted in to (active keys win). */
+function withIncludedCommented(
+  result: EnvParseResult,
+  included: Set<string>,
+): Record<string, string> {
+  if (!result.commented || included.size === 0) return result.entries
+  const merged = { ...result.entries }
+  for (const c of result.commented) {
+    if (included.has(c.key) && !(c.key in merged)) merged[c.key] = c.value
+  }
+  return merged
 }
 
 export function EnvImportDialog({
@@ -167,6 +182,8 @@ function EnvImportDialogBody({
   const [casConflict, setCasConflict] = useState<string | null>(null)
   const [refreshingConflict, setRefreshingConflict] = useState(false)
   const [prodConfirmOpen, setProdConfirmOpen] = useState(false)
+  /** Keys of commented-out assignments (`# KEY=value`) the user chose to import anyway. */
+  const [includedCommented, setIncludedCommented] = useState<Set<string>>(() => new Set())
   const [isImportingProd, setIsImportingProd] = useState(false)
 
   const [debouncedRawInput] = useDebouncedValue(rawInput, { wait: 120 })
@@ -213,10 +230,10 @@ function EnvImportDialogBody({
     if (!debouncedRawInput.trim()) return []
     return diffSecretImport({
       current: currentSecrets,
-      incoming: parsed.result.entries,
+      incoming: withIncludedCommented(parsed.result, includedCommented),
       mode,
     })
-  }, [debouncedRawInput, currentSecrets, parsed.result.entries, mode])
+  }, [debouncedRawInput, currentSecrets, parsed.result, includedCommented, mode])
 
   const diffCounts = useMemo(() => {
     const counts: Record<DiffFilter, number> = {
@@ -247,7 +264,9 @@ function EnvImportDialogBody({
     return detectAndParseSecrets(rawInput)
   }, [rawInput])
 
-  const incomingCount = Object.keys(syncParsed.result.entries).length
+  const incomingCount = Object.keys(
+    withIncludedCommented(syncParsed.result, includedCommented),
+  ).length
   const netMutationCount = diffCounts.added + diffCounts.changed + diffCounts.removed
 
   async function executeImport() {
@@ -256,7 +275,7 @@ function EnvImportDialogBody({
       return
     }
     const freshParsed = detectAndParseSecrets(rawInput)
-    const incoming = freshParsed.result.entries
+    const incoming = withIncludedCommented(freshParsed.result, includedCommented)
     const count = Object.keys(incoming).length
     if (count === 0 && mode === 'merge') {
       toast.error('No valid secret entries found to import')
@@ -404,7 +423,7 @@ function EnvImportDialogBody({
             </Badge>
           ) : null}
         </div>
-        <DialogDescription className="font-mono text-[11px]">
+        <DialogDescription className="font-mono text-2xs">
           {cleanMount}/{app}/{targetEnv || '<env>'} · Drop a file or paste dotenv/JSON to preview
           exact key changes before committing.
         </DialogDescription>
@@ -447,7 +466,7 @@ function EnvImportDialogBody({
                           <span className={cn('size-2 rounded-full', tone.dot)} />
                           {env}
                           {!writable ? (
-                            <span className="text-[10px] text-fg-subtle">(read-only)</span>
+                            <span className="text-2xs text-fg-subtle">(read-only)</span>
                           ) : null}
                         </span>
                       </SelectItem>
@@ -459,7 +478,7 @@ function EnvImportDialogBody({
 
             <div className="space-y-1.5">
               <Label>Import Mode</Label>
-              <div className="grid grid-cols-2 gap-1 rounded-lg border border-hairline bg-canvas/80 p-1">
+              <div className="grid grid-cols-2 gap-1 rounded-lg border border-hairline bg-canvas p-1">
                 <button
                   type="button"
                   onClick={() => {
@@ -469,7 +488,7 @@ function EnvImportDialogBody({
                   className={cn(
                     'cursor-pointer rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors',
                     mode === 'merge'
-                      ? 'bg-surface-elevated text-fg shadow-xs'
+                      ? 'bg-surface-elevated text-fg '
                       : 'text-fg-muted hover:text-fg',
                   )}
                 >
@@ -484,7 +503,7 @@ function EnvImportDialogBody({
                   className={cn(
                     'cursor-pointer rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors',
                     mode === 'replace'
-                      ? 'bg-danger/20 text-danger shadow-xs'
+                      ? 'bg-danger/20 text-danger '
                       : 'text-fg-muted hover:text-fg',
                   )}
                 >
@@ -495,7 +514,7 @@ function EnvImportDialogBody({
           </div>
 
           {!targetCanWrite && targetEnv ? (
-            <div className="flex items-center gap-2 rounded-xl border border-danger/35 bg-danger/10 px-3 py-2 text-xs text-danger">
+            <div className="flex items-center gap-2 rounded-lg border border-danger/35 bg-danger/10 px-3 py-2 text-xs text-danger">
               <Lock className="size-3.5 shrink-0" />
               <span>
                 Your token only has read access to <code className="font-mono">{targetEnv}</code>.
@@ -505,7 +524,7 @@ function EnvImportDialogBody({
           ) : null}
 
           {mode === 'replace' ? (
-            <div className="flex items-center gap-2 rounded-xl border border-warning/35 bg-warning/10 px-3 py-2 text-xs text-warning">
+            <div className="flex items-center gap-2 rounded-lg border border-warning/35 bg-warning/10 px-3 py-2 text-xs text-warning">
               <AlertTriangle className="size-3.5 shrink-0" />
               <span>
                 Replace mode overwrites all keys in <code className="font-mono">{targetEnv}</code>.
@@ -515,7 +534,7 @@ function EnvImportDialogBody({
           ) : null}
 
           {casConflict ? (
-            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-danger/35 bg-danger/10 px-3.5 py-2.5 text-xs text-danger">
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-danger/35 bg-danger/10 px-3.5 py-2.5 text-xs text-danger">
               <div className="flex items-start gap-2">
                 <AlertTriangle className="mt-0.5 size-4 shrink-0" />
                 <span>{casConflict}</span>
@@ -540,7 +559,7 @@ function EnvImportDialogBody({
                 {rawInput.trim() ? (
                   <Badge
                     variant={parsed.format === 'json' ? 'info' : 'default'}
-                    className="font-mono text-[10px]"
+                    className="font-mono text-2xs"
                   >
                     {parsed.format === 'json' ? (
                       <FileJson className="size-3" />
@@ -552,7 +571,7 @@ function EnvImportDialogBody({
                   </Badge>
                 ) : null}
                 {loadedFileName ? (
-                  <Badge variant="secondary" className="gap-1 font-mono text-[10px]">
+                  <Badge variant="secondary" className="gap-1 font-mono text-2xs">
                     {loadedFileName}
                     <button
                       type="button"
@@ -584,10 +603,8 @@ function EnvImportDialogBody({
               }}
               onDrop={handleDrop}
               className={cn(
-                'rounded-xl border border-dashed p-3 transition-colors',
-                isDragging
-                  ? 'border-accent bg-accent-soft/30'
-                  : 'border-hairline-strong bg-canvas/50',
+                'rounded-lg border border-dashed p-3 transition-colors',
+                isDragging ? 'border-accent bg-accent-soft/30' : 'border-hairline-strong bg-canvas',
               )}
             >
               <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2 text-xs text-fg-muted">
@@ -631,7 +648,7 @@ function EnvImportDialogBody({
               </div>
 
               {loadedFileName && !showFileRaw ? (
-                <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-hairline bg-surface-elevated/50 px-3 py-2.5 text-xs text-fg-muted">
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-hairline bg-surface-elevated px-3 py-2.5 text-xs text-fg-muted">
                   <span>
                     Loaded <code className="font-mono text-fg">{loadedFileName}</code> (raw contents
                     masked by default). Inspect keys in the diff preview below.
@@ -657,19 +674,89 @@ function EnvImportDialogBody({
             </div>
           </div>
 
-          {/* Parser Warnings */}
+          {/* Parser notes */}
           {parsed.result.warnings.length > 0 ? (
-            <div className="space-y-1 rounded-xl border border-warning/35 bg-warning/10 p-3 text-xs text-warning">
-              <div className="flex items-center gap-1.5 font-semibold">
-                <AlertTriangle className="size-3.5" />
-                Parser Warnings ({parsed.result.warnings.length})
-              </div>
-              <ul className="max-h-24 list-disc space-y-0.5 overflow-y-auto pl-5 font-mono text-[11px]">
+            <div className="space-y-1.5">
+              <p className="flex items-center gap-1.5 text-xs font-medium text-fg-muted">
+                <AlertTriangle className="size-3.5 text-warning" />
+                {parsed.result.warnings.length} line
+                {parsed.result.warnings.length === 1 ? '' : 's'} need attention
+              </p>
+              <ul className="max-h-28 space-y-0.5 overflow-y-auto rounded-md border border-hairline bg-surface px-3 py-2 text-xs">
                 {parsed.result.warnings.map((w, idx) => (
-                  <li key={`${w.line}-${idx}`}>
-                    Line {w.line}: {w.message}
+                  <li key={`${w.line}-${idx}`} className="flex gap-3">
+                    <span className="w-12 shrink-0 font-mono text-fg-subtle tabular-nums">
+                      L{w.line}
+                    </span>
+                    <span className="text-fg-muted">{w.message}</span>
                   </li>
                 ))}
+              </ul>
+            </div>
+          ) : null}
+
+          {/* Commented-out assignments: opt-in */}
+          {parsed.result.commented && parsed.result.commented.length > 0 ? (
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-xs font-medium text-fg-muted">
+                  {parsed.result.commented.length} commented-out key
+                  {parsed.result.commented.length === 1 ? '' : 's'} · not imported unless selected
+                </p>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  className="-mr-2.5"
+                  onClick={() =>
+                    setIncludedCommented((prev) =>
+                      prev.size > 0
+                        ? new Set()
+                        : new Set(parsed.result.commented?.map((c) => c.key) ?? []),
+                    )
+                  }
+                >
+                  {includedCommented.size > 0 ? 'Clear' : 'Select all'}
+                </Button>
+              </div>
+              <ul className="max-h-32 divide-y divide-hairline overflow-y-auto rounded-md border border-hairline bg-surface">
+                {parsed.result.commented.map((c) => {
+                  const shadowed = c.key in parsed.result.entries
+                  const checked = includedCommented.has(c.key) && !shadowed
+                  return (
+                    <li key={`${c.line}-${c.key}`}>
+                      <label
+                        className={cn(
+                          'flex h-9 items-center gap-3 px-3 text-xs',
+                          shadowed ? 'cursor-not-allowed opacity-60' : 'cursor-pointer',
+                        )}
+                      >
+                        <Checkbox
+                          checked={checked}
+                          disabled={shadowed}
+                          onCheckedChange={(v) =>
+                            setIncludedCommented((prev) => {
+                              const next = new Set(prev)
+                              if (v) next.add(c.key)
+                              else next.delete(c.key)
+                              return next
+                            })
+                          }
+                        />
+                        <span className="w-12 shrink-0 font-mono text-fg-subtle tabular-nums">
+                          L{c.line}
+                        </span>
+                        <span className="truncate font-mono text-fg">{c.key}</span>
+                        <span className="ml-auto truncate font-mono text-fg-subtle">
+                          {shadowed
+                            ? 'also set uncommented'
+                            : revealed
+                              ? c.value || '(empty)'
+                              : '••••••••••••'}
+                        </span>
+                      </label>
+                    </li>
+                  )
+                })}
               </ul>
             </div>
           ) : null}
@@ -692,21 +779,21 @@ function EnvImportDialogBody({
                     type="button"
                     onClick={() => setDiffFilter(status)}
                     className={cn(
-                      'inline-flex cursor-pointer items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium transition-colors',
+                      'inline-flex cursor-pointer items-center gap-1 rounded-md px-2 py-1 text-2xs font-medium transition-colors',
                       diffFilter === status
-                        ? 'bg-surface-elevated text-fg shadow-xs'
+                        ? 'bg-surface-elevated text-fg '
                         : 'text-fg-muted hover:text-fg',
                     )}
                   >
                     <span>{label}</span>
-                    <span className="font-mono text-[10px] text-fg-subtle tabular-nums">
+                    <span className="font-mono text-2xs text-fg-subtle tabular-nums">
                       {diffCounts[status]}
                     </span>
                   </button>
                 ))}
               </div>
 
-              <label className="flex cursor-pointer items-center gap-1.5 text-[11px] text-fg-muted select-none">
+              <label className="flex cursor-pointer items-center gap-1.5 text-2xs text-fg-muted select-none">
                 <Switch
                   size="sm"
                   checked={revealed}
@@ -721,8 +808,8 @@ function EnvImportDialogBody({
               </label>
             </div>
 
-            <div className="overflow-hidden rounded-xl border border-hairline bg-canvas/50">
-              <div className="grid grid-cols-[minmax(140px,1fr)_92px_1fr_1fr] gap-3 border-b border-hairline bg-surface-elevated/60 px-3 py-2 text-[11px] font-semibold tracking-wide text-fg-muted uppercase">
+            <div className="overflow-hidden rounded-lg border border-hairline bg-canvas">
+              <div className="grid grid-cols-[minmax(140px,1fr)_92px_1fr_1fr] gap-3 border-b border-hairline bg-surface-elevated px-3 py-2 text-2xs font-medium text-fg-muted">
                 <div>Key</div>
                 <div>Change</div>
                 <div>Current ({targetEnv || 'env'})</div>
@@ -756,7 +843,7 @@ function EnvImportDialogBody({
                       <div>
                         <ImportStatusBadge status={item.status} />
                       </div>
-                      <div className="min-w-0 font-mono text-[11px] break-all whitespace-pre-wrap text-fg-muted">
+                      <div className="min-w-0 font-mono text-2xs break-all whitespace-pre-wrap text-fg-muted">
                         {item.currentValue !== undefined ? (
                           <span
                             className={cn(
@@ -772,7 +859,7 @@ function EnvImportDialogBody({
                           <span className="italic text-fg-subtle">—</span>
                         )}
                       </div>
-                      <div className="min-w-0 font-mono text-[11px] break-all whitespace-pre-wrap">
+                      <div className="min-w-0 font-mono text-2xs break-all whitespace-pre-wrap">
                         {item.incomingValue !== undefined ? (
                           <span
                             className={cn(
@@ -804,7 +891,7 @@ function EnvImportDialogBody({
             {targetTone ? (
               <span
                 className={cn(
-                  'inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 font-mono text-[11px]',
+                  'inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 font-mono text-2xs',
                   targetTone.badge,
                 )}
               >
@@ -898,25 +985,25 @@ function ImportStatusBadge({ status }: { status: SecretImportDiffItem['status'] 
   switch (status) {
     case 'added':
       return (
-        <Badge variant="success" className="text-[10px]">
+        <Badge variant="success" className="text-2xs">
           + Added
         </Badge>
       )
     case 'changed':
       return (
-        <Badge variant="warning" className="text-[10px]">
+        <Badge variant="warning" className="text-2xs">
           ~ Changed
         </Badge>
       )
     case 'removed':
       return (
-        <Badge variant="danger" className="text-[10px]">
+        <Badge variant="danger" className="text-2xs">
           − Removed
         </Badge>
       )
     case 'unchanged':
       return (
-        <Badge variant="outline" className="text-[10px]">
+        <Badge variant="outline" className="text-2xs">
           = Same
         </Badge>
       )

@@ -3,28 +3,32 @@ import { cva, type VariantProps } from 'class-variance-authority'
 import { cn } from '@/lib/utils'
 
 export const buttonVariants = cva(
-  'inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-lg text-sm font-medium transition-all duration-150 outline-none focus-visible:ring-2 focus-visible:ring-accent/60 disabled:pointer-events-none disabled:opacity-45 cursor-pointer select-none [&_svg]:pointer-events-none [&_svg]:shrink-0',
+  'inline-flex shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-md text-sm font-medium whitespace-nowrap transition-colors duration-150 outline-none select-none focus-visible:ring-2 focus-visible:ring-accent/40 disabled:pointer-events-none disabled:opacity-45 [&_svg]:pointer-events-none [&_svg]:size-4 [&_svg]:shrink-0',
   {
     variants: {
       variant: {
-        default: 'bg-accent text-accent-fg shadow-sm hover:brightness-110 active:scale-[0.99]',
+        /** Primary action. Accent text on a 10% tint — never a solid fill. One per view. */
+        default:
+          'border border-accent/40 bg-accent-soft text-accent hover:border-accent/60 hover:bg-accent/15 disabled:border-hairline disabled:bg-surface disabled:text-fg-subtle disabled:opacity-60',
         secondary:
-          'bg-surface-elevated text-fg border border-hairline hover:bg-surface-hover hover:border-hairline-strong',
-        outline:
-          'border border-hairline bg-transparent text-fg hover:bg-surface-elevated hover:border-hairline-strong',
-        ghost: 'text-fg-muted hover:bg-surface-elevated hover:text-fg',
-        destructive: 'bg-danger/15 text-danger border border-danger/35 hover:bg-danger/25',
-        link: 'text-accent underline-offset-4 hover:underline',
+          'border border-hairline bg-surface text-fg hover:border-hairline-strong hover:bg-surface-hover',
+        outline: 'border border-hairline-strong bg-transparent text-fg hover:bg-surface-hover',
+        ghost: 'text-fg-muted hover:bg-surface-hover hover:text-fg',
+        destructive: 'border border-danger/40 bg-transparent text-danger hover:bg-danger/10',
+        link: 'h-auto px-0 text-accent underline-offset-4 hover:underline',
+        /** Page-header actions (Connect, Activity). */
+        pill: 'rounded-full border border-hairline-strong bg-transparent text-fg hover:bg-surface-hover',
       },
       size: {
-        default: 'h-9 px-3.5 py-2',
-        sm: 'h-8 rounded-md px-2.5 text-xs',
-        xs: 'h-6.5 rounded-md px-2 text-[11px]',
-        lg: 'h-10 rounded-lg px-5 text-sm',
-        icon: 'size-8.5 p-0',
-        'icon-sm': 'size-7 p-0',
+        default: 'h-8 px-3',
+        sm: 'h-7 px-2.5 text-xs [&_svg]:size-3.5',
+        xs: 'h-7 px-2.5 text-xs [&_svg]:size-3.5',
+        lg: 'h-9 px-4',
+        icon: 'size-8 p-0',
+        'icon-sm': 'size-7 p-0 [&_svg]:size-3.5',
       },
     },
+    compoundVariants: [{ variant: 'pill', size: 'default', class: 'px-3.5' }],
     defaultVariants: {
       variant: 'default',
       size: 'default',

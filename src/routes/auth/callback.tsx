@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react'
 import { createFileRoute, Link, useRouter } from '@tanstack/react-router'
-import { Loader2, ShieldAlert } from 'lucide-react'
+import { Loader2 } from 'lucide-react'
 import { z } from 'zod'
+import { BrandMark } from '@/components/layout/app-shell'
 import { buttonVariants } from '@/components/ui/button'
 import { clearOidcPending, peekOidcPending, setAuthSession } from '@/features/auth/auth-store'
 import { OpenBaoClient, OpenBaoError } from '@/lib/openbao/client'
@@ -96,31 +97,28 @@ function OidcCallbackPage() {
   const errorMessage = paramError ?? exchangeError
 
   return (
-    <div className="bg-vault-grid flex min-h-screen items-center justify-center p-6 text-fg">
-      <div className="w-full max-w-md rounded-2xl border border-hairline-strong bg-surface p-6 text-center shadow-2xl">
+    <div className="flex min-h-svh items-center justify-center bg-canvas px-4 pt-10 pb-24 text-fg">
+      <div className="flex w-full max-w-90 flex-col">
+        <div className="flex items-center gap-2.5">
+          <BrandMark className="size-6" />
+          <span className="text-base font-semibold tracking-tight text-fg">OpenBao</span>
+        </div>
+
         {errorMessage ? (
           <>
-            <div className="mx-auto mb-3 flex size-11 items-center justify-center rounded-xl border border-danger/35 bg-danger/10 text-danger">
-              <ShieldAlert className="size-5" />
-            </div>
-            <h1 className="text-base font-semibold">SSO Sign-In Failed</h1>
-            <p className="mt-2 rounded-lg border border-hairline bg-canvas/70 p-3 text-xs text-fg-muted">
-              {errorMessage}
-            </p>
-            <div className="mt-5 flex justify-center">
+            <h1 className="mt-10 text-xl font-medium text-fg">Sign-in failed</h1>
+            <p className="mt-2 text-sm text-danger">{errorMessage}</p>
+            <div className="mt-6">
               <Link to="/login" search={{}} className={buttonVariants()}>
-                Back to Sign In
+                Back to sign in
               </Link>
             </div>
           </>
         ) : (
-          <>
-            <Loader2 className="mx-auto mb-3 size-8 animate-spin text-accent" />
-            <h1 className="text-base font-semibold">Completing OIDC Handshake…</h1>
-            <p className="mt-1 text-xs text-fg-muted">
-              Exchanging authorization code with OpenBao for a scoped session token.
-            </p>
-          </>
+          <h1 className="mt-10 flex items-center gap-2.5 text-base font-medium text-fg">
+            <Loader2 className="size-4 animate-spin text-fg-muted" aria-hidden />
+            Completing sign-in…
+          </h1>
         )}
       </div>
     </div>

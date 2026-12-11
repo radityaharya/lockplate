@@ -13,18 +13,26 @@ A dark-first, Phase.dev / Infisical-inspired secrets control plane for **stock u
 ## Quick Start
 
 ```bash
-# 1. Start local OpenBao + PostgreSQL
-bun run bao:up
-
-# 2. Seed sample KV v2 apps, versions, custom_metadata, Transit, PKI, Database & ACL policies
-bun run bao:seed
-
-# 3. Install & run the UI
 bun install
-bun run dev
+bun dev
 ```
 
-Open `http://localhost:5173` and sign in with `dev-root-token` (or the `developer-standard` token printed by `bun run bao:seed`).
+`bun dev` starts OpenBao + PostgreSQL in Docker (waits for healthchecks), seeds demo data
+when the vault is empty (apps, versions, metadata, Transit, PKI, Database, ACL policies), then runs Vite.
+Open `http://localhost:5173` and sign in with `dev-root-token`.
+
+| Command               | What it does                                                       |
+| --------------------- | ------------------------------------------------------------------ |
+| `bun dev --seed`      | Force a re-seed even if data exists                                |
+| `bun dev --no-seed`   | Start the stack without seeding                                    |
+| `bun dev --no-docker` | Skip Docker; use your own OpenBao (`OPENBAO_URL`, `OPENBAO_TOKEN`) |
+| `bun dev --port 5174` | Extra args go straight to Vite                                     |
+| `bun run dev:web`     | Vite only                                                          |
+| `bun run bao:down`    | Stop the stack and wipe its data                                   |
+
+The dev OpenBao is in-memory: `bao:down` (or recreating the container) clears it, and the next
+`bun dev` seeds it again. `bun run bao:seed` prints a scoped `developer-standard` token if you
+want to test non-root permissions.
 
 ## Production Architecture
 

@@ -124,46 +124,124 @@ describe('parseDotEnv', () => {
     ])
   })
 
-  test('warns on malformed lines without "=" and invalid key names', () => {
+  test('warns on malformed lines and skips invalid key names instead of importing them', () => {
     const input = [
       'VALID_KEY=ok',
       'MISSING_EQUALS_LINE',
-      '123_INVALID=still_parsed',
+      '123_INVALID=never_imported',
+      'my key=also_skipped',
       'ANOTHER_GOOD=yes',
     ].join('\n')
 
     const result = parseDotEnv(input)
-    expect(result.entries).toEqual({
-      VALID_KEY: 'ok',
-      '123_INVALID': 'still_parsed',
-      ANOTHER_GOOD: 'yes',
-    })
+    expect(result.entries).toEqual({ VALID_KEY: 'ok', ANOTHER_GOOD: 'yes' })
+    expect(result.warnings).toEqual([
+      { line: 2, message: 'Ignored line without \'=\': "MISSING_EQUALS_LINE"' },
+      { line: 3, message: 'Skipped invalid key name "123_INVALID"' },
+      { line: 4, message: 'Skipped invalid key name "my key"' },
+    ])
+  })
+
+  test('an unterminated quote skips only that key, not the rest of the file', () => {
+    const input = ['FIRST=1', 'BROKEN="this never closes', 'NEXT=still parsed'].join('\n')
+
+    const result = parseDotEnv(input)
+    expect(result.entries).toEqual({ FIRST: '1', NEXT: 'still parsed' })
     expect(result.warnings).toEqual([
       {
         line: 2,
-        message: 'Ignored line without \'=\': "MISSING_EQUALS_LINE"',
+        message: 'Skipped "BROKEN": unterminated quote — close it or remove the quote',
       },
+    ])
+  })
+})
+
+describe('parseDotEnv — messy real-world files', () => {
+  test('reports commented-out assignments without importing them, ignores prose comments', () => {
+    const input = [
+      '# Database settings',
+      '# OLD_DATABASE_URL=postgres://old/db',
+      '#export LEGACY_TOKEN="abc 123"',
+      '## TODO: rotate this',
+      '# set DEBUG to true for local dev',
+      'DATABASE_URL=postgres://new/db',
+    ].join('\n')
+
+    const result = parseDotEnv(input)
+    expect(result.entries).toEqual({ DATABASE_URL: 'postgres://new/db' })
+    expect(result.commented).toEqual([
+      { line: 2, key: 'OLD_DATABASE_URL', value: 'postgres://old/db' },
+      { line: 3, key: 'LEGACY_TOKEN', value: 'abc 123' },
+    ])
+    expect(result.warnings).toEqual([])
+  })
+
+  test('empty values, comment-only values and inline comments', () => {
+    const input = [
+      'EMPTY=',
+      'EMPTY_COMMENT= # filled in by CI',
+      'HASH_IN_VALUE=abc#def',
+      'TRAILING=value   # note',
+      'QUOTED_HASH="a # not a comment"',
+    ].join('\n')
+
+    expect(parseDotEnv(input).entries).toEqual({
+      EMPTY: '',
+      EMPTY_COMMENT: '',
+      HASH_IN_VALUE: 'abc#def',
+      TRAILING: 'value',
+      QUOTED_HASH: 'a # not a comment',
+    })
+  })
+
+  test('BOM, CR-only line endings, tabs after export, and YAML-style colons', () => {
+    const input = '\uFEFFFIRST=1\rexport\tSECOND=2\rTHIRD: three\rURL=http://a:b@host:5432/db'
+    const result = parseDotEnv(input)
+    expect(result.entries).toEqual({
+      FIRST: '1',
+      SECOND: '2',
+      THIRD: 'three',
+      URL: 'http://a:b@host:5432/db',
+    })
+    expect(result.warnings).toEqual([])
+  })
+
+  test('prose with a colon is not treated as an assignment', () => {
+    const result = parseDotEnv('Note to self: rotate keys\nKEY=v')
+    expect(result.entries).toEqual({ KEY: 'v' })
+    expect(result.warnings).toHaveLength(1)
+  })
+
+  test('warns about text after a closing quote and about unexpanded ${REFS}', () => {
+    const input = [
+      'A="quoted"garbage',
+      'B="ok" # fine',
+      'URL=postgres://${DB_USER}:${DB_PASS}@host',
+      "LITERAL='${NOT_A_REF}'",
+      'PASSWORD=pa$$word',
+    ].join('\n')
+    const result = parseDotEnv(input)
+    expect(result.entries).toEqual({
+      A: 'quoted',
+      B: 'ok',
+      URL: 'postgres://${DB_USER}:${DB_PASS}@host',
+      LITERAL: '${NOT_A_REF}',
+      PASSWORD: 'pa$$word',
+    })
+    expect(result.warnings).toEqual([
+      { line: 1, message: 'Ignored text after closing quote for "A": "garbage"' },
       {
         line: 3,
-        message: 'Invalid key name "123_INVALID"',
+        message: '"URL" references ${DB_USER}, ${DB_PASS} — imported literally, not expanded',
       },
     ])
   })
 
-  test('warns on unterminated quotes and tracks accurate start line', () => {
-    const input = ['FIRST=1', 'BROKEN="this never closes', 'still inside quote'].join('\n')
-
+  test('multi-line PEM keeps correct line numbers for following entries', () => {
+    const input = ['KEY="-----BEGIN KEY-----', 'abc', '-----END KEY-----"', 'AFTER'].join('\n')
     const result = parseDotEnv(input)
-    expect(result.entries).toEqual({
-      FIRST: '1',
-      BROKEN: 'this never closes\nstill inside quote',
-    })
-    expect(result.warnings).toEqual([
-      {
-        line: 2,
-        message: 'Unterminated quote for key "BROKEN"',
-      },
-    ])
+    expect(result.entries['KEY']).toBe('-----BEGIN KEY-----\nabc\n-----END KEY-----')
+    expect(result.warnings).toEqual([{ line: 4, message: 'Ignored line without \'=\': "AFTER"' }])
   })
 })
 
@@ -205,6 +283,20 @@ describe('parseJsonSecrets & detectAndParseSecrets', () => {
       LIVE: 'false',
     })
     expect(detected.result.warnings).toEqual([])
+  })
+
+  test('detectAndParseSecrets keeps nested JSON values as JSON text and rejects arrays', () => {
+    const nested = detectAndParseSecrets(JSON.stringify({ FLAGS: { a: true }, NAME: 'x' }))
+    expect(nested.format).toBe('json')
+    expect(nested.result.entries).toEqual({ FLAGS: '{"a":true}', NAME: 'x' })
+    expect(nested.result.warnings).toEqual([
+      { line: 1, message: '"FLAGS" is nested — stored as JSON text' },
+    ])
+
+    const arr = detectAndParseSecrets('["a"]')
+    expect(arr.format).toBe('json')
+    expect(arr.result.entries).toEqual({})
+    expect(arr.result.warnings).toHaveLength(1)
   })
 
   test('detectAndParseSecrets falls back to dotenv for non-JSON or invalid JSON starting with "{"', () => {

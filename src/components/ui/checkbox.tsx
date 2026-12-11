@@ -7,7 +7,7 @@ export function Checkbox({ className, ...props }: React.ComponentProps<typeof Ba
   return (
     <BaseCheckbox.Root
       className={cn(
-        'flex size-4 shrink-0 cursor-pointer items-center justify-center rounded border border-hairline-strong bg-canvas transition-colors focus-visible:ring-2 focus-visible:ring-accent/60 focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-50 data-[checked]:border-accent data-[checked]:bg-accent data-[checked]:text-accent-fg',
+        'flex size-4 shrink-0 cursor-pointer items-center justify-center rounded-sm border border-hairline-strong bg-surface transition-colors focus-visible:ring-2 focus-visible:ring-accent/40 focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-50 data-[checked]:border-accent/60 data-[checked]:bg-accent/20 data-[checked]:text-accent',
         className,
       )}
       {...props}

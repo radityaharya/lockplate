@@ -1,9 +1,25 @@
 import { z } from 'zod'
 
+export const matrixTabSchema = z.enum([
+  'secrets',
+  'compare',
+  'history',
+  'activity',
+  'insights',
+  'settings',
+])
+
+export type MatrixTab = z.infer<typeof matrixTabSchema>
+
 export const matrixSearchSchema = z.object({
+  tab: matrixTabSchema.optional().catch('secrets'),
   q: z.string().optional().catch(undefined),
   diff: z.enum(['all', 'differs', 'missing']).optional().catch('all'),
   tag: z.string().optional().catch(undefined),
+  path: z.string().optional().catch(undefined),
+  from: z.string().optional().catch(undefined),
+  to: z.string().optional().catch(undefined),
+  histEnv: z.string().optional().catch(undefined),
   drawer: z
     .enum(['versions', 'promote', 'import', 'metadata', 'audit'])
     .optional()

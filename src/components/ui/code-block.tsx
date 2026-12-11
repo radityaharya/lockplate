@@ -38,9 +38,9 @@ function CodeBlockInner({
   }
 
   return (
-    <div className={cn('overflow-hidden rounded-lg border border-hairline bg-canvas', className)}>
-      <div className="flex items-center justify-between border-b border-hairline bg-surface-elevated/60 px-3 py-1.5">
-        <span className="font-mono text-[11px] text-fg-muted">{label ?? 'output'}</span>
+    <div className={cn('overflow-hidden rounded-md border border-hairline bg-surface', className)}>
+      <div className="flex h-8 items-center justify-between border-b border-hairline pr-1 pl-3">
+        <span className="text-xs text-fg-muted">{label ?? 'output'}</span>
         <div className="flex items-center gap-1">
           {masked ? (
             <Button
@@ -61,11 +61,11 @@ function CodeBlockInner({
       </div>
       <pre
         className={cn(
-          'overflow-auto p-3 font-mono text-xs leading-relaxed text-fg whitespace-pre-wrap break-all',
+          'overflow-auto p-3 font-mono text-xs leading-5 text-fg whitespace-pre-wrap break-all',
           maxHeightClass,
         )}
       >
-        {revealed ? value : '••••••••••••••••••••••••••••••••••••••••••••'}
+        {revealed ? value : '••••••••••••'}
       </pre>
     </div>
   )

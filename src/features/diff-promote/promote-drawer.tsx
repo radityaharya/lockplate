@@ -1,32 +1,8 @@
 import { useMemo, useState } from 'react'
 import { useDebouncedValue } from '@tanstack/react-pacer'
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import {
-  AlertTriangle,
-  ArrowLeftRight,
-  ArrowRight,
-  CheckSquare,
-  Eye,
-  EyeOff,
-  GitPullRequestArrow,
-  Layers,
-  Lock,
-  Search,
-  Send,
-  ShieldAlert,
-  Square,
-} from 'lucide-react'
+import { useQuery } from '@tanstack/react-query'
+import { ArrowLeftRight, Eye, EyeOff, Search } from 'lucide-react'
 import { toast } from 'sonner'
-import {
-  AlertDialog,
-  AlertDialogClose,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from '@/components/ui/alert-dialog'
-import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Input } from '@/components/ui/input'
@@ -38,19 +14,10 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select'
-import {
-  Sheet,
-  SheetBody,
-  SheetContent,
-  SheetDescription,
-  SheetHeader,
-  SheetTitle,
-} from '@/components/ui/sheet'
-import { Switch } from '@/components/ui/switch'
 import { useOpenBaoClient } from '@/features/auth/auth-store'
-import { OpenBaoError } from '@/lib/openbao/client'
-import { baoQueries, baoQueryKeys } from '@/lib/openbao/queries'
-import { cn, envToneClass, normalizeMountPath } from '@/lib/utils'
+import { baoQueries } from '@/lib/openbao/queries'
+import { Dot, EnvLabel, Table, TableShell, Td, Th, THead, Tr } from '@/components/layout/page'
+import { cn, normalizeMountPath } from '@/lib/utils'
 
 export interface PromoteDrawerProps {
   open: boolean
@@ -84,44 +51,43 @@ function isProductionEnv(env: string): boolean {
 
 function maskValue(value: string): string {
   if (value.length === 0) return '(empty)'
-  return '•'.repeat(Math.min(Math.max(value.length, 6), 24))
+  return '••••••••••••'
 }
 
-export function PromoteDrawer({
-  open,
-  onOpenChange,
-  mount,
-  app,
-  environments,
-  secretsByEnv,
-  versionsByEnv,
-  capabilitiesByEnv,
-  defaultSourceEnv,
-  defaultTargetEnv,
-  onStagePromote,
-}: PromoteDrawerProps) {
-  const cleanMount = normalizeMountPath(mount)
+export interface ComparePanelProps {
+  mount: string
+  app: string
+  environments: string[]
+  secretsByEnv: Record<string, Record<string, string>>
+  versionsByEnv: Record<string, number>
+  capabilitiesByEnv: Record<string, { canWrite: boolean; canRead: boolean }>
+  defaultSourceEnv?: string
+  defaultTargetEnv?: string
+  sourceEnv?: string
+  targetEnv?: string
+  onSourceTargetChange?: (source: string, target: string) => void
+  onStagePromote?: (targetEnv: string, updates: Record<string, string>) => void
+}
 
+export function ComparePanel(props: ComparePanelProps) {
+  const cleanMount = normalizeMountPath(props.mount)
   return (
-    <Sheet open={open} onOpenChange={onOpenChange}>
-      <SheetContent className="max-w-4xl">
-        {open ? (
-          <PromoteDrawerBody
-            key={`${cleanMount}:${app}:${defaultSourceEnv ?? ''}:${defaultTargetEnv ?? ''}`}
-            cleanMount={cleanMount}
-            app={app}
-            environments={environments}
-            secretsByEnv={secretsByEnv}
-            versionsByEnv={versionsByEnv}
-            capabilitiesByEnv={capabilitiesByEnv}
-            defaultSourceEnv={defaultSourceEnv}
-            defaultTargetEnv={defaultTargetEnv}
-            onStagePromote={onStagePromote}
-            onClose={() => onOpenChange(false)}
-          />
-        ) : null}
-      </SheetContent>
-    </Sheet>
+    <PromoteDrawerBody
+      key={`${cleanMount}:${props.app}`}
+      cleanMount={cleanMount}
+      app={props.app}
+      environments={props.environments}
+      secretsByEnv={props.secretsByEnv}
+      versionsByEnv={props.versionsByEnv}
+      capabilitiesByEnv={props.capabilitiesByEnv}
+      defaultSourceEnv={props.defaultSourceEnv}
+      defaultTargetEnv={props.defaultTargetEnv}
+      controlledSourceEnv={props.sourceEnv}
+      controlledTargetEnv={props.targetEnv}
+      onEnvPairChange={props.onSourceTargetChange}
+      onStagePromote={props.onStagePromote}
+      onClose={() => {}}
+    />
   )
 }
 
@@ -136,6 +102,9 @@ interface PromoteDrawerBodyProps {
   defaultTargetEnv?: string
   onStagePromote?: (targetEnv: string, updates: Record<string, string>) => void
   onClose: () => void
+  controlledSourceEnv?: string
+  controlledTargetEnv?: string
+  onEnvPairChange?: (source: string, target: string) => void
 }
 
 function PromoteDrawerBody({
@@ -143,15 +112,17 @@ function PromoteDrawerBody({
   app,
   environments,
   secretsByEnv,
-  versionsByEnv,
+  versionsByEnv: _versionsByEnv,
   capabilitiesByEnv,
   defaultSourceEnv,
   defaultTargetEnv,
   onStagePromote,
   onClose,
+  controlledSourceEnv,
+  controlledTargetEnv,
+  onEnvPairChange,
 }: PromoteDrawerBodyProps) {
   const client = useOpenBaoClient()
-  const queryClient = useQueryClient()
 
   const initialSource =
     defaultSourceEnv && environments.includes(defaultSourceEnv)
@@ -164,9 +135,18 @@ function PromoteDrawerBody({
       ? defaultTargetEnv
       : (environments.find((e) => e !== initialSource) ?? environments[0] ?? '')
 
-  const [sourceEnv, setSourceEnv] = useState(initialSource)
-  const [targetEnv, setTargetEnv] = useState(initialTarget)
-  const [onlyDifferences, setOnlyDifferences] = useState(true)
+  const [sourceEnvInternal, setSourceEnvInternal] = useState(initialSource)
+  const [targetEnvInternal, setTargetEnvInternal] = useState(initialTarget)
+  const sourceEnv = controlledSourceEnv ?? sourceEnvInternal
+  const targetEnv = controlledTargetEnv ?? targetEnvInternal
+  const setSourceEnv = (v: string) => {
+    setSourceEnvInternal(v)
+    onEnvPairChange?.(v, targetEnv)
+  }
+  const setTargetEnv = (v: string) => {
+    setTargetEnvInternal(v)
+    onEnvPairChange?.(sourceEnv, v)
+  }
   const [statusFilter, setStatusFilter] = useState<PromoteStatusFilter>('all')
   const [searchText, setSearchText] = useState('')
   const [debouncedSearch] = useDebouncedValue(searchText, { wait: 150 })
@@ -174,7 +154,6 @@ function PromoteDrawerBody({
   const [selectionByPair, setSelectionByPair] = useState<Record<string, Record<string, boolean>>>(
     {},
   )
-  const [prodConfirmOpen, setProdConfirmOpen] = useState(false)
   const [casConflictMessage, setCasConflictMessage] = useState<string | null>(null)
 
   const pairKey = `${sourceEnv}=>${targetEnv}`
@@ -286,7 +265,6 @@ function PromoteDrawerBody({
   const visibleRows = useMemo(() => {
     const needle = debouncedSearch.trim().toLowerCase()
     return diffRows.filter((row) => {
-      if (onlyDifferences && row.status === 'identical') return false
       if (statusFilter !== 'all' && row.status !== statusFilter) return false
       if (!needle) return true
       if (row.key.toLowerCase().includes(needle)) return true
@@ -296,7 +274,7 @@ function PromoteDrawerBody({
       }
       return false
     })
-  }, [diffRows, onlyDifferences, statusFilter, debouncedSearch, revealed])
+  }, [diffRows, statusFilter, debouncedSearch, revealed])
 
   const selectedUpdates = useMemo<Record<string, string>>(() => {
     const updates: Record<string, string> = {}
@@ -311,9 +289,6 @@ function PromoteDrawerBody({
 
   const selectedCount = Object.keys(selectedUpdates).length
   const sameEnv = Boolean(sourceEnv && targetEnv && sourceEnv === targetEnv)
-  const targetVersion = targetEnv
-    ? (liveTargetQuery.data?.metadata.version ?? versionsByEnv[targetEnv] ?? 0)
-    : 0
   const targetIsProd = isProductionEnv(targetEnv)
 
   function toggleKey(key: string, checked: boolean) {
@@ -377,529 +352,334 @@ function PromoteDrawerBody({
     onClose()
   }
 
-  const commitMutation = useMutation({
-    mutationFn: async () => {
-      if (!targetEnv) throw new Error('Target environment is required')
-      if (!targetCanRead) {
-        throw new Error(
-          `Read access on "${targetEnv}" is required to promote safely without overwriting unreadable keys.`,
-        )
-      }
-      const targetPath = `${app}/${targetEnv}`
-      const mergedData: Record<string, string> = {
-        ...targetSecrets,
-        ...selectedUpdates,
-      }
-      return client.writeKvSecret({
-        mount: cleanMount,
-        path: targetPath,
-        data: mergedData,
-        cas: targetVersion,
-      })
-    },
-    onSuccess: async (result) => {
-      const targetPath = `${app}/${targetEnv}`
-      setCasConflictMessage(null)
-      setProdConfirmOpen(false)
-      await Promise.all([
-        queryClient.invalidateQueries({
-          queryKey: [...baoQueryKeys.all, 'kv', 'secret', cleanMount, targetPath],
-        }),
-        queryClient.invalidateQueries({
-          queryKey: baoQueryKeys.kvMetadata(cleanMount, targetPath),
-        }),
-        queryClient.invalidateQueries({
-          queryKey: baoQueryKeys.kvList(cleanMount, app),
-        }),
-      ])
-      toast.success(
-        `Promoted ${selectedCount} key${selectedCount === 1 ? '' : 's'} from ${sourceEnv} → ${targetEnv} (v${result.version})`,
-      )
-      onClose()
-    },
-    onError: async (err) => {
-      setProdConfirmOpen(false)
-      if (err instanceof OpenBaoError && err.isCasConflict) {
-        const targetPath = `${app}/${targetEnv}`
-        setCasConflictMessage(
-          `CAS conflict on ${cleanMount}/${targetPath} (expected v${targetVersion}). Latest data has been refreshed — review differences and retry.`,
-        )
-        await Promise.all([
-          queryClient.invalidateQueries({
-            queryKey: [...baoQueryKeys.all, 'kv', 'secret', cleanMount, targetPath],
-          }),
-          queryClient.invalidateQueries({
-            queryKey: baoQueryKeys.kvMetadata(cleanMount, targetPath),
-          }),
-        ])
-        toast.error('CAS conflict detected while promoting secrets')
-        return
-      }
-      toast.error(err instanceof Error ? err.message : 'Failed to commit promotion')
-    },
-  })
-
-  function handleCommitClick() {
-    if (sameEnv || selectedCount === 0 || !targetCanWrite || !targetCanRead) return
-    if (targetIsProd) {
-      setProdConfirmOpen(true)
-      return
-    }
-    commitMutation.mutate()
-  }
-
-  const sourceTone = sourceEnv ? envToneClass(sourceEnv) : null
-  const targetTone = targetEnv ? envToneClass(targetEnv) : null
+  const segments: Array<[PromoteStatusFilter, string]> = [
+    ['all', 'All'],
+    ['added', `Only in ${sourceEnv || 'source'}`],
+    ['modified', 'Differs'],
+    ['only_target', `Only in ${targetEnv || 'target'}`],
+    ['identical', 'Same'],
+  ]
+  const blocked = sameEnv || !targetCanWrite || !targetCanRead
+  const notice = sameEnv
+    ? 'Pick two different environments.'
+    : !sourceCanRead
+      ? `Your token can't read ${sourceEnv}.`
+      : targetEnv && !targetCanWrite
+        ? `Your token can't write to ${targetEnv}. You can compare but not stage.`
+        : casConflictMessage
 
   return (
-    <>
-      <SheetHeader>
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <div className="flex size-7 items-center justify-center rounded-lg border border-accent/35 bg-accent-soft text-accent">
-              <GitPullRequestArrow className="size-3.5" />
-            </div>
-            <SheetTitle>Diff &amp; Promote Environments</SheetTitle>
-          </div>
-          {targetEnv ? (
-            <Badge variant="secondary" className="font-mono">
-              target CAS v{targetVersion}
-            </Badge>
-          ) : null}
+    <div className="flex flex-col gap-4">
+      {/* Env pair */}
+      <div className="flex flex-wrap items-end gap-2">
+        <div className="flex w-full flex-col gap-1.5 sm:w-56">
+          <Label htmlFor="promote-source-env">From</Label>
+          <EnvSelect
+            id="promote-source-env"
+            value={sourceEnv}
+            onChange={handleSourceChange}
+            environments={environments}
+          />
         </div>
-        <SheetDescription className="font-mono text-[11px]">
-          {cleanMount}/{app} · Select keys to promote from source into target environment
-        </SheetDescription>
-      </SheetHeader>
-
-      <SheetBody className="flex flex-col gap-4 overflow-y-auto">
-        {/* Environment Selector Row */}
-        <div className="grid grid-cols-[1fr_auto_1fr] items-end gap-3 rounded-xl border border-hairline bg-canvas/60 p-3.5">
-          <div className="space-y-1.5">
-            <Label htmlFor="promote-source-env">Source Environment</Label>
-            <Select value={sourceEnv} onValueChange={handleSourceChange}>
-              <SelectTrigger id="promote-source-env" className="font-mono text-xs">
-                <SelectValue placeholder="Choose source" />
-              </SelectTrigger>
-              <SelectContent>
-                {environments.map((env) => {
-                  const tone = envToneClass(env)
-                  return (
-                    <SelectItem key={`src-${env}`} value={env}>
-                      <span className="inline-flex items-center gap-2 font-mono text-xs">
-                        <span className={cn('size-2 rounded-full', tone.dot)} />
-                        {env}
-                      </span>
-                    </SelectItem>
-                  )
-                })}
-              </SelectContent>
-            </Select>
-          </div>
-
-          <div className="flex flex-col items-center gap-1 pb-0.5">
-            <Button
-              size="icon-sm"
-              variant="secondary"
-              onClick={handleSwapEnvs}
-              title="Swap source and target environments"
-            >
-              <ArrowLeftRight className="size-3.5" />
-            </Button>
-          </div>
-
-          <div className="space-y-1.5">
-            <div className="flex items-center justify-between">
-              <Label htmlFor="promote-target-env">Target Environment</Label>
-              {targetIsProd ? (
-                <Badge variant="danger" className="text-[10px]">
-                  <ShieldAlert className="size-2.5" />
-                  Production
-                </Badge>
-              ) : null}
-            </div>
-            <Select value={targetEnv} onValueChange={handleTargetChange}>
-              <SelectTrigger id="promote-target-env" className="font-mono text-xs">
-                <SelectValue placeholder="Choose target" />
-              </SelectTrigger>
-              <SelectContent>
-                {environments.map((env) => {
-                  const tone = envToneClass(env)
-                  return (
-                    <SelectItem key={`dst-${env}`} value={env}>
-                      <span className="inline-flex items-center gap-2 font-mono text-xs">
-                        <span className={cn('size-2 rounded-full', tone.dot)} />
-                        {env}
-                      </span>
-                    </SelectItem>
-                  )
-                })}
-              </SelectContent>
-            </Select>
-          </div>
-        </div>
-
-        {/* Warnings & Guardrails */}
-        {sameEnv ? (
-          <div className="flex items-center gap-2 rounded-xl border border-warning/35 bg-warning/10 px-3.5 py-2.5 text-xs text-warning">
-            <AlertTriangle className="size-4 shrink-0" />
-            <span>
-              Source and target environments are identical. Pick two different environments.
-            </span>
-          </div>
-        ) : null}
-
-        {!sameEnv && !sourceCanRead ? (
-          <div className="flex items-center gap-2 rounded-xl border border-warning/35 bg-warning/10 px-3.5 py-2.5 text-xs text-warning">
-            <Lock className="size-4 shrink-0" />
-            <span>
-              Your token lacks read capability on <code className="font-mono">{sourceEnv}</code>.
-            </span>
-          </div>
-        ) : null}
-
-        {!sameEnv && targetEnv && !targetCanWrite ? (
-          <div className="flex items-center gap-2 rounded-xl border border-warning/35 bg-warning/10 px-3.5 py-2.5 text-xs text-warning">
-            <Lock className="size-4 shrink-0" />
-            <span>
-              Read-only policy on <code className="font-mono">{targetEnv}</code> — direct commit is
-              disabled.
-            </span>
-          </div>
-        ) : null}
-
-        {casConflictMessage ? (
-          <div className="flex items-start gap-2 rounded-xl border border-danger/35 bg-danger/10 px-3.5 py-2.5 text-xs text-danger">
-            <AlertTriangle className="mt-0.5 size-4 shrink-0" />
-            <span>{casConflictMessage}</span>
-          </div>
-        ) : null}
-
-        {/* Toolbar: Status Filters, Only Diffs, Search, Reveal */}
-        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-hairline bg-canvas/60 p-2.5">
-          <div className="flex flex-wrap items-center gap-1">
-            {(
-              [
-                ['all', 'All'],
-                ['added', 'Added'],
-                ['modified', 'Modified'],
-                ['only_target', 'Target Only'],
-                ['identical', 'Identical'],
-              ] as const
-            ).map(([status, label]) => (
-              <button
-                key={status}
-                type="button"
-                onClick={() => {
-                  setStatusFilter(status)
-                  if (status === 'identical') setOnlyDifferences(false)
-                }}
-                className={cn(
-                  'inline-flex cursor-pointer items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium transition-colors',
-                  statusFilter === status
-                    ? 'bg-surface-elevated text-fg shadow-xs'
-                    : 'text-fg-muted hover:text-fg',
-                )}
-              >
-                <span>{label}</span>
-                <span className="font-mono text-[10px] text-fg-subtle tabular-nums">
-                  {counts[status]}
-                </span>
-              </button>
-            ))}
-          </div>
-
-          <div className="flex flex-wrap items-center gap-3">
-            <label className="flex cursor-pointer items-center gap-1.5 text-[11px] text-fg-muted select-none">
-              <Switch
-                size="sm"
-                checked={onlyDifferences}
-                onCheckedChange={(checked) => setOnlyDifferences(Boolean(checked))}
-              />
-              <span>Only differences</span>
-            </label>
-
-            <label className="flex cursor-pointer items-center gap-1.5 text-[11px] text-fg-muted select-none">
-              <Switch
-                size="sm"
-                checked={revealed}
-                onCheckedChange={(checked) => setRevealed(Boolean(checked))}
-              />
-              {revealed ? (
-                <Eye className="size-3.5 text-accent" />
-              ) : (
-                <EyeOff className="size-3.5 text-fg-subtle" />
-              )}
-              <span>Reveal</span>
-            </label>
-          </div>
-        </div>
-
-        {/* Search & Bulk Selection */}
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="relative min-w-56 flex-1">
-            <Search className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-fg-subtle" />
-            <Input
-              value={searchText}
-              onChange={(e) => setSearchText(e.target.value)}
-              placeholder="Filter keys…"
-              className="h-8 pl-8 font-mono text-xs"
-            />
-          </div>
-
-          <div className="flex items-center gap-1.5">
-            <span className="mr-1 font-mono text-[11px] text-fg-muted tabular-nums">
-              {selectedCount}/{promotableRows.length} selected
-            </span>
-            <Button
-              size="xs"
-              variant="outline"
-              onClick={handleSelectAllPromotable}
-              disabled={promotableRows.length === 0 || sameEnv}
-            >
-              <CheckSquare className="size-3" />
-              Select All
-            </Button>
-            <Button
-              size="xs"
-              variant="ghost"
-              onClick={handleClearSelection}
-              disabled={selectedCount === 0}
-            >
-              <Square className="size-3" />
-              Clear
-            </Button>
-          </div>
-        </div>
-
-        {/* Diff Comparison Table */}
-        <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border border-hairline bg-canvas/50">
-          <div className="grid grid-cols-[28px_minmax(130px,1fr)_1fr_1fr] items-center gap-3 border-b border-hairline bg-surface-elevated/60 px-3 py-2 text-[11px] font-semibold tracking-wide text-fg-muted uppercase">
-            <div />
-            <div>Key</div>
-            <div className="flex items-center gap-1.5 truncate">
-              {sourceTone ? (
-                <span className={cn('size-1.5 shrink-0 rounded-full', sourceTone.dot)} />
-              ) : null}
-              <span className="truncate font-mono">{sourceEnv || 'source'}</span>
-            </div>
-            <div className="flex items-center gap-1.5 truncate">
-              {targetTone ? (
-                <span className={cn('size-1.5 shrink-0 rounded-full', targetTone.dot)} />
-              ) : null}
-              <span className="truncate font-mono">{targetEnv || 'target'}</span>
-            </div>
-          </div>
-
-          {visibleRows.length === 0 ? (
-            <div className="px-4 py-10 text-center text-xs text-fg-muted">
-              {diffRows.length === 0
-                ? 'Neither environment contains any keys yet.'
-                : onlyDifferences && promotableRows.length === 0 && counts.only_target === 0
-                  ? 'Environments are completely in sync.'
-                  : 'No keys match your current filter.'}
-            </div>
-          ) : (
-            <div className="flex-1 divide-y divide-hairline/60 overflow-y-auto">
-              {visibleRows.map((row) => {
-                const isChecked = row.promotable && (pairOverrides[row.key] ?? true)
-                return (
-                  <div
-                    key={row.key}
-                    className={cn(
-                      'grid grid-cols-[28px_minmax(130px,1fr)_1fr_1fr] items-start gap-3 px-3 py-2.5 text-xs transition-colors',
-                      row.status === 'added' && 'bg-success/8',
-                      row.status === 'modified' && 'bg-warning/8',
-                      row.status === 'only_target' && 'bg-info/6',
-                      !row.promotable && 'opacity-75',
-                    )}
-                  >
-                    <div className="pt-0.5">
-                      <Checkbox
-                        checked={isChecked}
-                        disabled={!row.promotable || sameEnv}
-                        onCheckedChange={(checked) => toggleKey(row.key, Boolean(checked))}
-                        aria-label={`Select ${row.key} for promotion`}
-                      />
-                    </div>
-
-                    <div className="flex min-w-0 flex-col gap-1">
-                      <span className="truncate font-mono font-medium text-fg" title={row.key}>
-                        {row.key}
-                      </span>
-                      <div>
-                        <PromoteStatusBadge status={row.status} />
-                      </div>
-                    </div>
-
-                    <div className="min-w-0 rounded-md border border-hairline/60 bg-canvas/70 px-2.5 py-1.5 font-mono text-[11px] break-all whitespace-pre-wrap">
-                      {row.sourceValue !== undefined ? (
-                        <span
-                          className={cn(
-                            row.status === 'added'
-                              ? 'text-success'
-                              : row.status === 'modified'
-                                ? 'text-accent'
-                                : 'text-fg-muted',
-                          )}
-                        >
-                          {revealed ? row.sourceValue || '(empty)' : maskValue(row.sourceValue)}
-                        </span>
-                      ) : (
-                        <span className="italic text-fg-subtle">— absent —</span>
-                      )}
-                    </div>
-
-                    <div className="min-w-0 rounded-md border border-hairline/60 bg-canvas/70 px-2.5 py-1.5 font-mono text-[11px] break-all whitespace-pre-wrap">
-                      {row.targetValue !== undefined ? (
-                        <span
-                          className={cn(
-                            row.status === 'modified' ? 'text-warning' : 'text-fg-muted',
-                          )}
-                        >
-                          {revealed ? row.targetValue || '(empty)' : maskValue(row.targetValue)}
-                        </span>
-                      ) : (
-                        <span className="italic text-fg-subtle">— absent —</span>
-                      )}
-                    </div>
-                  </div>
-                )
-              })}
-            </div>
-          )}
-        </div>
-      </SheetBody>
-
-      {/* Footer Action Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-3 border-t border-hairline bg-surface-elevated/40 px-6 py-3.5">
-        <div className="flex items-center gap-2 text-xs text-fg-muted">
-          {sourceTone && targetTone && !sameEnv ? (
-            <span className="inline-flex items-center gap-1.5 font-mono">
-              <span className={sourceTone.text}>{sourceEnv}</span>
-              <ArrowRight className="size-3.5 text-fg-subtle" />
-              <span className={targetTone.text}>{targetEnv}</span>
-            </span>
-          ) : null}
-          <span className="text-fg-subtle">·</span>
-          <span className="tabular-nums">
-            {selectedCount} key{selectedCount === 1 ? '' : 's'} queued
-          </span>
-        </div>
-
-        <div className="flex items-center gap-2">
-          {onStagePromote ? (
-            <Button
-              size="sm"
-              variant="secondary"
-              disabled={sameEnv || selectedCount === 0 || !targetCanWrite || !targetCanRead}
-              onClick={handleStage}
-            >
-              <Layers className="size-3.5 text-accent" />
-              Stage into Matrix
-            </Button>
-          ) : null}
-
-          <Button
-            size="sm"
-            variant={targetIsProd ? 'destructive' : 'default'}
-            disabled={
-              sameEnv ||
-              selectedCount === 0 ||
-              !targetCanWrite ||
-              !targetCanRead ||
-              commitMutation.isPending
-            }
-            onClick={handleCommitClick}
-          >
-            {targetIsProd ? <ShieldAlert className="size-3.5" /> : <Send className="size-3.5" />}
-            {commitMutation.isPending
-              ? 'Promoting…'
-              : `Commit Directly to ${targetEnv || 'Target'}`}
-          </Button>
+        <Button
+          variant="ghost"
+          size="icon"
+          onClick={handleSwapEnvs}
+          aria-label="Swap source and target environments"
+          title="Swap"
+        >
+          <ArrowLeftRight />
+        </Button>
+        <div className="flex w-full flex-col gap-1.5 sm:w-56">
+          <Label htmlFor="promote-target-env">To</Label>
+          <EnvSelect
+            id="promote-target-env"
+            value={targetEnv}
+            onChange={handleTargetChange}
+            environments={environments}
+          />
         </div>
       </div>
 
-      {/* Production Confirmation Guardrail */}
-      <AlertDialog open={prodConfirmOpen} onOpenChange={setProdConfirmOpen}>
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle className="flex items-center gap-2 text-danger">
-              <ShieldAlert className="size-4" />
-              Confirm Production Promotion
-            </AlertDialogTitle>
-            <AlertDialogDescription>
-              You are about to commit{' '}
-              <strong className="font-mono text-fg">
-                {selectedCount} key{selectedCount === 1 ? '' : 's'}
-              </strong>{' '}
-              from <code className="font-mono text-fg">{sourceEnv}</code> directly into{' '}
-              <code className="font-mono text-danger">
-                {cleanMount}/{app}/{targetEnv}
-              </code>{' '}
-              using CAS <code className="font-mono text-fg">v{targetVersion}</code>.
-            </AlertDialogDescription>
-          </AlertDialogHeader>
+      {notice ? (
+        <p
+          className={cn('text-sm', casConflictMessage && !sameEnv ? 'text-danger' : 'text-warning')}
+        >
+          {notice}
+        </p>
+      ) : null}
 
-          <div className="max-h-40 overflow-y-auto rounded-lg border border-danger/25 bg-canvas/80 p-2.5 font-mono text-[11px]">
-            {Object.keys(selectedUpdates).map((key) => (
-              <div key={key} className="flex items-center justify-between py-0.5 text-fg">
-                <span className="truncate">{key}</span>
-                <Badge
-                  variant={key in targetSecrets ? 'warning' : 'success'}
-                  className="text-[9px]"
-                >
-                  {key in targetSecrets ? 'overwrite' : 'new'}
-                </Badge>
-              </div>
-            ))}
-          </div>
-
-          <AlertDialogFooter>
-            <AlertDialogClose className="inline-flex h-8 cursor-pointer items-center justify-center rounded-md border border-hairline px-3 text-xs font-medium text-fg hover:bg-surface-elevated">
-              Cancel
-            </AlertDialogClose>
-            <Button
-              size="sm"
-              variant="destructive"
-              disabled={commitMutation.isPending}
-              onClick={() => commitMutation.mutate()}
+      {/* Toolbar */}
+      <div className="flex flex-wrap items-center gap-2">
+        <div className="relative w-full sm:w-64">
+          <Search className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-fg-subtle" />
+          <Input
+            value={searchText}
+            onChange={(e) => setSearchText(e.target.value)}
+            placeholder="Filter keys"
+            className="pl-8"
+            aria-label="Filter keys"
+          />
+        </div>
+        <div className="inline-flex h-8 max-w-full items-center gap-0.5 overflow-x-auto rounded-md border border-hairline bg-surface p-0.5">
+          {segments.map(([status, label]) => (
+            <button
+              key={status}
+              type="button"
+              aria-pressed={statusFilter === status}
+              onClick={() => setStatusFilter(status)}
+              className={cn(
+                'inline-flex h-full cursor-pointer items-center gap-1.5 rounded-sm px-2.5 text-xs font-medium whitespace-nowrap transition-colors outline-none focus-visible:ring-2 focus-visible:ring-accent/40',
+                statusFilter === status
+                  ? 'bg-surface-hover text-fg'
+                  : 'text-fg-muted hover:text-fg',
+              )}
             >
-              <ShieldAlert className="size-3.5" />
-              {commitMutation.isPending ? 'Committing…' : `Promote to ${targetEnv}`}
-            </Button>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
-    </>
+              {label}
+              <span className="font-mono text-2xs text-fg-subtle tabular-nums">
+                {counts[status]}
+              </span>
+            </button>
+          ))}
+        </div>
+        <div className="ml-auto flex shrink-0 items-center gap-2">
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={() => setRevealed((r) => !r)}
+            aria-pressed={revealed}
+          >
+            {revealed ? <EyeOff /> : <Eye />}
+            {revealed ? 'Mask' : 'Reveal'}
+          </Button>
+          <Button onClick={handleStage} disabled={blocked || selectedCount === 0}>
+            Stage {selectedCount} change{selectedCount === 1 ? '' : 's'} to {targetEnv || 'target'}
+          </Button>
+        </div>
+        {targetIsProd && selectedCount > 0 && !blocked ? (
+          <p className="w-full text-xs text-fg-muted">
+            Changes to production are reviewed in the staged-changes bar before commit.
+          </p>
+        ) : null}
+      </div>
+
+      {/* Diff table (stacked rows under 640px) */}
+      <div className="hidden sm:block">
+        <TableShell>
+          <Table className="table-fixed">
+            <THead>
+              <tr>
+                <Th className="w-10 pr-0">
+                  <Checkbox
+                    aria-label="Select all promotable keys"
+                    checked={selectedCount > 0 && selectedCount === promotableRows.length}
+                    indeterminate={selectedCount > 0 && selectedCount < promotableRows.length}
+                    disabled={promotableRows.length === 0 || sameEnv}
+                    onCheckedChange={(checked) =>
+                      checked ? handleSelectAllPromotable() : handleClearSelection()
+                    }
+                  />
+                </Th>
+                <Th className="w-[30%]">Key</Th>
+                <Th>
+                  <EnvLabel
+                    env={sourceEnv || 'source'}
+                    className="text-xs font-medium text-fg-muted"
+                  />
+                </Th>
+                <Th>
+                  <EnvLabel
+                    env={targetEnv || 'target'}
+                    className="text-xs font-medium text-fg-muted"
+                  />
+                </Th>
+                <Th className="w-40">Status</Th>
+              </tr>
+            </THead>
+            <tbody>
+              {visibleRows.length === 0 ? (
+                <tr>
+                  <td colSpan={5} className="px-3 py-10 text-center text-sm text-fg-muted">
+                    {diffRows.length === 0
+                      ? 'Both environments are empty.'
+                      : 'No keys match these filters.'}
+                  </td>
+                </tr>
+              ) : (
+                visibleRows.map((row) => {
+                  const isSelected = row.promotable && (pairOverrides[row.key] ?? true)
+                  return (
+                    <Tr key={row.key} className={cn(!row.promotable && 'text-fg-muted')}>
+                      <Td className="pr-0">
+                        {row.promotable ? (
+                          <Checkbox
+                            aria-label={`Promote ${row.key}`}
+                            checked={isSelected}
+                            disabled={sameEnv}
+                            onCheckedChange={(checked) => toggleKey(row.key, Boolean(checked))}
+                          />
+                        ) : (
+                          <Checkbox
+                            aria-label={`${row.key} cannot be promoted`}
+                            checked={false}
+                            disabled
+                          />
+                        )}
+                      </Td>
+                      <Td className="truncate font-mono" title={row.key}>
+                        {row.key}
+                      </Td>
+                      <Td
+                        className="truncate font-mono"
+                        title={revealed ? row.sourceValue : undefined}
+                      >
+                        <DiffValue value={row.sourceValue} revealed={revealed} />
+                      </Td>
+                      <Td
+                        className="truncate font-mono"
+                        title={revealed ? row.targetValue : undefined}
+                      >
+                        <DiffValue value={row.targetValue} revealed={revealed} />
+                      </Td>
+                      <Td>
+                        <StatusLabel
+                          status={row.status}
+                          sourceEnv={sourceEnv}
+                          targetEnv={targetEnv}
+                        />
+                      </Td>
+                    </Tr>
+                  )
+                })
+              )}
+            </tbody>
+          </Table>
+        </TableShell>
+      </div>
+
+      <div className="space-y-2 sm:hidden">
+        {visibleRows.length === 0 ? (
+          <p className="px-1 py-6 text-sm text-fg-muted">
+            {diffRows.length === 0
+              ? 'Both environments are empty.'
+              : 'No keys match these filters.'}
+          </p>
+        ) : (
+          visibleRows.map((row) => {
+            const isSelected = row.promotable && (pairOverrides[row.key] ?? true)
+            return (
+              <div key={row.key} className="rounded-lg border border-hairline bg-row px-3 py-3">
+                <div className="flex items-center gap-2.5">
+                  {row.promotable ? (
+                    <Checkbox
+                      aria-label={`Promote ${row.key}`}
+                      checked={isSelected}
+                      disabled={sameEnv}
+                      onCheckedChange={(checked) => toggleKey(row.key, Boolean(checked))}
+                    />
+                  ) : (
+                    <Checkbox
+                      aria-label={`${row.key} cannot be promoted`}
+                      checked={false}
+                      disabled
+                    />
+                  )}
+                  <span className="min-w-0 flex-1 font-mono text-sm break-all" title={row.key}>
+                    {row.key}
+                  </span>
+                  <StatusLabel status={row.status} sourceEnv={sourceEnv} targetEnv={targetEnv} />
+                </div>
+                <div className="mt-2.5 grid grid-cols-2 gap-3">
+                  <div className="min-w-0">
+                    <EnvLabel env={sourceEnv || 'source'} className="text-xs text-fg-muted" />
+                    <p
+                      className="mt-1 truncate font-mono text-sm"
+                      title={revealed ? row.sourceValue : undefined}
+                    >
+                      <DiffValue value={row.sourceValue} revealed={revealed} />
+                    </p>
+                  </div>
+                  <div className="min-w-0">
+                    <EnvLabel env={targetEnv || 'target'} className="text-xs text-fg-muted" />
+                    <p
+                      className="mt-1 truncate font-mono text-sm"
+                      title={revealed ? row.targetValue : undefined}
+                    >
+                      <DiffValue value={row.targetValue} revealed={revealed} />
+                    </p>
+                  </div>
+                </div>
+              </div>
+            )
+          })
+        )}
+      </div>
+    </div>
   )
 }
 
-function PromoteStatusBadge({ status }: { status: PromoteDiffStatus }) {
-  switch (status) {
-    case 'added':
-      return (
-        <Badge variant="success" className="text-[10px]">
-          + New in target
-        </Badge>
-      )
-    case 'modified':
-      return (
-        <Badge variant="warning" className="text-[10px]">
-          ~ Overwrite
-        </Badge>
-      )
-    case 'only_target':
-      return (
-        <Badge variant="info" className="text-[10px]">
-          Target only
-        </Badge>
-      )
-    case 'identical':
-      return (
-        <Badge variant="outline" className="text-[10px]">
-          = Identical
-        </Badge>
-      )
-  }
+function EnvSelect({
+  id,
+  value,
+  onChange,
+  environments,
+}: {
+  id: string
+  value: string
+  onChange: (v: string | null) => void
+  environments: string[]
+}) {
+  return (
+    <Select value={value} onValueChange={onChange}>
+      <SelectTrigger id={id}>
+        <SelectValue placeholder="Choose environment">
+          {value ? <EnvLabel env={value} /> : null}
+        </SelectValue>
+      </SelectTrigger>
+      <SelectContent>
+        {environments.map((env) => (
+          <SelectItem key={env} value={env}>
+            <EnvLabel env={env} />
+          </SelectItem>
+        ))}
+      </SelectContent>
+    </Select>
+  )
+}
+
+function DiffValue({ value, revealed }: { value: string | undefined; revealed: boolean }) {
+  if (value === undefined) return <span className="text-fg-subtle">—</span>
+  if (!revealed) return <span className="text-fg-subtle">{maskValue(value)}</span>
+  return <span>{value === '' ? '(empty)' : value}</span>
+}
+
+const STATUS_META: Record<PromoteDiffStatus, { label?: string; dot: string }> = {
+  added: { dot: 'bg-success' },
+  modified: { label: 'Differs', dot: 'bg-warning' },
+  identical: { label: 'Same', dot: 'bg-fg-subtle' },
+  only_target: { dot: 'bg-fg-subtle' },
+}
+
+function StatusLabel({
+  status,
+  sourceEnv,
+  targetEnv,
+}: {
+  status: PromoteDiffStatus
+  sourceEnv: string
+  targetEnv: string
+}) {
+  const meta = STATUS_META[status]
+  const label =
+    status === 'added'
+      ? `Only in ${sourceEnv || 'source'}`
+      : status === 'only_target'
+        ? `Only in ${targetEnv || 'target'}`
+        : meta.label
+  return (
+    <span className="inline-flex items-center gap-1.5 text-sm whitespace-nowrap">
+      <Dot className={meta.dot} />
+      {label}
+    </span>
+  )
 }

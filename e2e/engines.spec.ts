@@ -69,26 +69,20 @@ test.describe('Secrets Engines (Transit, PKI, Database)', () => {
 
     await expect(page.getByText(/BEGIN CERTIFICATE/).first()).toBeVisible()
 
-    // Switch to Certificates tab, locate the new cert by common name, expand, and revoke it
+    // Switch to Certificates tab, locate the new cert by common name, expand, and revoke it.
+    // The search box only renders once the mount has 8+ certificates, so locate the row by
+    // text instead of relying on the filter (a fresh OpenBao has just the seeded certs).
     await page.getByRole('tab', { name: /Certificates/i }).click()
-    await page.getByPlaceholder('Filter by serial or name').fill(commonName)
-    await expect(page.getByText(commonName).first()).toBeVisible()
-    await page
-      .getByRole('button', { name: /^Expand / })
-      .first()
-      .click()
+    const certRow = page.getByRole('row').filter({ hasText: commonName })
+    await expect(certRow.getByRole('button', { name: /^Expand / })).toBeVisible()
+    await certRow.getByRole('button', { name: /^Expand / }).click()
 
-    await page
-      .getByRole('button', { name: /Revoke/i })
-      .first()
-      .click()
-    await expect(page.getByText('Revoke this certificate?')).toBeVisible()
-    await page
-      .getByRole('button', { name: /Revoke/i })
-      .last()
-      .click()
+    await page.getByRole('button', { name: 'Revoke', exact: true }).click()
+    const revokeDialog = page.getByRole('alertdialog')
+    await expect(revokeDialog.getByText('Revoke this certificate?')).toBeVisible()
+    await revokeDialog.getByRole('button', { name: 'Revoke certificate' }).click()
 
-    await expect(page.getByText('Revoked').first()).toBeVisible()
+    await expect(page.getByText('Revoked', { exact: true }).first()).toBeVisible()
     assertNoErrors()
   })
 

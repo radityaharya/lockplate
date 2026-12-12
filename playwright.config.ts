@@ -25,8 +25,10 @@ const executablePath = resolveChromiumExecutable()
 
 export default defineConfig({
   testDir: './e2e',
+  // Tests inside a spec file stay sequential (shared live OpenBao state), but separate spec
+  // files are isolated and run in parallel: ~40s serial → ~12s.
   fullyParallel: false,
-  workers: 1,
+  workers: process.env.CI ? 2 : 4,
   forbidOnly: Boolean(process.env.CI),
   retries: process.env.CI ? 1 : 0,
   timeout: 45_000,

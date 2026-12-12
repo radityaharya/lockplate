@@ -232,6 +232,108 @@ describe('OpenBaoClient live integration', () => {
     const fetched = await rootClient.readPkiCert('pki', issued.serial_number)
     expect(fetched.certificate).toBe(issued.certificate)
     expect(fetched.revocation_time).toBe(0)
+
+    const revoked = await rootClient.revokePkiCert('pki', issued.serial_number)
+    expect(revoked?.revocation_time).toBeGreaterThan(0)
+
+    const afterRevoke = await rootClient.readPkiCert('pki', issued.serial_number)
+    expect(afterRevoke.revocation_time).toBeGreaterThan(0)
+  })
+
+  test('Transit engine computes HMAC and rotates/rewraps a temporary key', async () => {
+    const keyName = `e2e-transit-${Date.now()}`
+    const payloadB64 = encodeUtf8Base64('transit-rewrap-check')
+    await rootClient.createTransitKey('transit', keyName, 'aes256-gcm96')
+
+    const hmac = await rootClient.transitHmac('transit', keyName, payloadB64, 'sha2-256')
+    expect(hmac.hmac.startsWith('vault:v1:')).toBe(true)
+
+    const encrypted = await rootClient.transitEncrypt('transit', keyName, payloadB64)
+    expect(encrypted.ciphertext.startsWith('vault:v1:')).toBe(true)
+
+    await rootClient.rotateTransitKey('transit', keyName)
+    const rewrapped = await rootClient.transitRewrap('transit', keyName, encrypted.ciphertext)
+    expect(rewrapped.ciphertext.startsWith('vault:v2:')).toBe(true)
+
+    const decrypted = await rootClient.transitDecrypt('transit', keyName, rewrapped.ciphertext)
+    expect(decodeUtf8Base64(decrypted.plaintext)).toBe('transit-rewrap-check')
+  })
+
+  test('KV v2 supports patch, soft delete, undelete, destroy, and custom metadata updates', async () => {
+    const testPath = `e2e-lifecycle-${Date.now()}/development`
+    try {
+      await rootClient.writeKvSecret({
+        mount: 'secret',
+        path: testPath,
+        data: { KEY_A: 'one', KEY_B: 'two' },
+        cas: 0,
+      })
+
+      await rootClient.patchKvSecret({
+        mount: 'secret',
+        path: testPath,
+        data: { KEY_B: 'two-patched', KEY_C: 'three' },
+      })
+
+      const afterPatch = await rootClient.readKvSecret('secret', testPath)
+      expect(afterPatch.data).toEqual({
+        KEY_A: 'one',
+        KEY_B: 'two-patched',
+        KEY_C: 'three',
+      })
+      expect(afterPatch.metadata.version).toBe(2)
+
+      await rootClient.updateKvMetadata({
+        mount: 'secret',
+        path: testPath,
+        customMetadata: { owner: 'qa-team' },
+      })
+      const meta = await rootClient.readKvMetadata('secret', testPath)
+      expect(meta?.custom_metadata?.['owner']).toBe('qa-team')
+
+      await rootClient.deleteKvVersions('secret', testPath, [1])
+      const afterSoftDelete = await rootClient.readKvMetadata('secret', testPath)
+      expect(afterSoftDelete?.versions['1']?.deletion_time).not.toBe('')
+
+      await rootClient.undeleteKvVersions('secret', testPath, [1])
+      const afterUndelete = await rootClient.readKvMetadata('secret', testPath)
+      expect(afterUndelete?.versions['1']?.deletion_time).toBe('')
+
+      await rootClient.destroyKvVersions('secret', testPath, [1])
+      const afterDestroy = await rootClient.readKvMetadata('secret', testPath)
+      expect(afterDestroy?.versions['1']?.destroyed).toBe(true)
+    } finally {
+      await rootClient.deleteKvMetadata('secret', testPath)
+    }
+  })
+
+  test('ACL policies CRUD and system mounts/auth/identity inspection work end-to-end', async () => {
+    const policyName = `e2e-policy-${Date.now()}`
+    const hcl = 'path "secret/data/e2e-smoke/*" {\n  capabilities = ["read"]\n}\n'
+
+    try {
+      await rootClient.writePolicy(policyName, hcl)
+      const list = await rootClient.listPolicies()
+      expect(list).toContain(policyName)
+
+      const policy = await rootClient.readPolicy(policyName)
+      expect(policy.name).toBe(policyName)
+      expect(policy.policy).toContain('secret/data/e2e-smoke/*')
+    } finally {
+      await rootClient.deletePolicy(policyName)
+    }
+
+    const authMethods = await rootClient.listAuthMethods()
+    expect(authMethods.some((m) => m.type === 'userpass')).toBe(true)
+
+    const sysMounts = await rootClient.listSysMounts()
+    expect(sysMounts.some((m) => m.type === 'kv')).toBe(true)
+    expect(sysMounts.some((m) => m.type === 'transit')).toBe(true)
+
+    const entities = await rootClient.listIdentityEntities()
+    expect(Array.isArray(entities)).toBe(true)
+    const groups = await rootClient.listIdentityGroups()
+    expect(Array.isArray(groups)).toBe(true)
   })
 
   test('Database engine lists roles, generates dynamic creds, renews lease, and revokes lease', async () => {

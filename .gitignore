@@ -6,3 +6,5 @@ dist
 .env.*.local
 coverage
 .tanstack/
+playwright-report/
+test-results/

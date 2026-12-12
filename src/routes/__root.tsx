@@ -51,7 +51,7 @@ function RootToaster() {
   return (
     <Toaster
       theme={theme}
-      position="bottom-right"
+      position="top-right"
       gap={8}
       offset={16}
       mobileOffset={12}

@@ -152,6 +152,7 @@ bun dev
 | `bun run verify`           | Run route gen, TypeScript check, `oxlint`, format check, tests, and build |
 | `bun run test:unit`        | Run fast offline unit tests                                               |
 | `bun run test:integration` | Run live OpenBao + PostgreSQL API integration tests                       |
+| `bun run test:e2e`         | Run Playwright real-browser E2E suite (set `E2E_BASE_URL` for Docker)     |
 
 ### Tech Stack
 

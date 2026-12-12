@@ -78,8 +78,10 @@ export function SidebarFooter({
   const [namespaceDraft, setNamespaceDraft] = useState(session?.namespace ?? '')
 
   function handleSignOut() {
-    clearAuthSession(queryClient)
-    void navigate({ to: '/login', search: {} })
+    queueMicrotask(() => {
+      clearAuthSession(queryClient)
+      void navigate({ to: '/login', search: {}, replace: true })
+    })
   }
 
   const displayName = tokenInfo?.display_name || 'token'

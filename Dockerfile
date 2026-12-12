@@ -13,7 +13,7 @@ COPY src ./src
 
 RUN bun run routes:gen && bun run build
 
-FROM nginxinc/nginx-unprivileged:1.27-alpine-slim AS runtime
+FROM nginxinc/nginx-unprivileged:1.31-alpine-slim AS runtime
 
 ENV OPENBAO_UPSTREAM=http://openbao:8200 \
     NGINX_RESOLVER=127.0.0.11 \

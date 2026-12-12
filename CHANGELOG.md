@@ -8,6 +8,8 @@ documented in [docs/RELEASING.md](docs/RELEASING.md).
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-12
+
 ### Added
 
 - **Deployment theming.** The image links an empty `/theme.css` alongside the app stylesheet, so an
@@ -78,6 +80,7 @@ so stock upstream OpenBao stays untouched.
   (also run against the production nginx container), and an OpenBao `2.2` / `2.5` / `latest`
   compatibility matrix on a weekly schedule.
 
-[Unreleased]: https://github.com/radityaharya/lockplate/compare/v0.1.1...HEAD
+[Unreleased]: https://github.com/radityaharya/lockplate/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/radityaharya/lockplate/releases/tag/v0.2.0
 [0.1.1]: https://github.com/radityaharya/lockplate/releases/tag/v0.1.1
 [0.1.0]: https://github.com/radityaharya/lockplate/releases/tag/v0.1.0

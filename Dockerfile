@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1.7
 
-FROM --platform=$BUILDPLATFORM oven/bun:1.4.5-alpine AS builder
+FROM --platform=$BUILDPLATFORM oven/bun:1.4.5-alpine@sha256:da816670775f4c2b4e990b6b1847cf5540dcdc721a42033dd331ce7a88ba6a3b AS builder
 WORKDIR /app
 
 COPY package.json bun.lock ./
@@ -13,7 +13,8 @@ COPY src ./src
 
 RUN bun run routes:gen && bun run build
 
-FROM nginxinc/nginx-unprivileged:1.31-alpine-slim AS runtime
+# Pinned by digest: tag bumps alone never change the bytes we build from.
+FROM nginxinc/nginx-unprivileged:1.31-alpine-slim@sha256:a8cb0f33d51fa107c96fd2bd3a71aaf564ec131e9d2bdf8700944f0ed8b170d7 AS runtime
 
 ENV OPENBAO_UPSTREAM=http://openbao:8200 \
     NGINX_RESOLVER=127.0.0.11 \

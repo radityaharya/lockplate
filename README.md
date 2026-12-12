@@ -179,6 +179,15 @@ bun dev
 
 ---
 
+## Contributing
+
+Read [AGENTS.md](AGENTS.md) for the repo map, house rules, and the release policy before opening a
+PR. In short: `bun run verify` must pass, user-visible changes need a [CHANGELOG.md](CHANGELOG.md)
+bullet, and releases are cut only through [docs/RELEASING.md](docs/RELEASING.md) once the required
+checks are green on the tagged commit.
+
+---
+
 ## License
 
 Licensed under the [Apache License, Version 2.0](LICENSE). See [NOTICE](NOTICE) for project attribution and [THIRD_PARTY_NOTICES.txt](THIRD_PARTY_NOTICES.txt) for bundled library and font licenses (including SIL Open Font License 1.1 for IBM Plex Sans and JetBrains Mono).

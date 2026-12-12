@@ -68,6 +68,84 @@ function repoSlug(): string {
   return match[1]
 }
 
+/**
+ * Check runs that must be green on the exact commit being released.
+ * Keep in sync with the required checks on the `Protect main` ruleset.
+ */
+const REQUIRED_CHECKS = [
+  'verify',
+  'Browser E2E (Production Docker Container)',
+  'OpenBao 2.2 API Integration',
+  'OpenBao 2.5 API Integration',
+  'OpenBao latest API Integration',
+]
+
+interface CheckRun {
+  name: string
+  status: string
+  conclusion: string | null
+}
+
+function fetchCheckRuns(slug: string, sha: string): CheckRun[] | undefined {
+  const res = spawnSync(
+    'gh',
+    [
+      'api',
+      `repos/${slug}/commits/${sha}/check-runs?per_page=100`,
+      '--jq',
+      '[.check_runs[] | {name,status,conclusion}]',
+    ],
+    { cwd: root, encoding: 'utf8' },
+  )
+  if (res.status !== 0 || !res.stdout) return undefined
+  try {
+    return JSON.parse(res.stdout) as CheckRun[]
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * A release is only proper when the commit it tags is already proven: typechecked, linted,
+ * unit-tested, built, exercised in a browser against the production container, and checked
+ * against every supported OpenBao version.
+ */
+async function waitForCi(slug: string, sha: string, timeoutMs: number): Promise<void> {
+  const short = sha.slice(0, 7)
+  const started = Date.now()
+  let lastPrint = 0
+  for (;;) {
+    const checks = fetchCheckRuns(slug, sha)
+    if (!checks) {
+      fail(`Could not read GitHub check runs for ${short}. Is \`gh\` installed and authenticated?`)
+    }
+    const byName = new Map(checks.map((check) => [check.name, check]))
+    const failed = REQUIRED_CHECKS.filter((name) => {
+      const check = byName.get(name)
+      return check?.status === 'completed' && check.conclusion !== 'success'
+    })
+    if (failed.length > 0) {
+      fail(`CI is red on ${short}: ${failed.join(', ')}. Fix main before releasing.`)
+    }
+    const waiting = REQUIRED_CHECKS.filter((name) => byName.get(name)?.status !== 'completed')
+    if (waiting.length === 0) {
+      console.log(OK(`CI green on ${short} (${REQUIRED_CHECKS.length} required checks)`))
+      return
+    }
+    if (Date.now() - started > timeoutMs) {
+      fail(
+        `Timed out after ${Math.round(timeoutMs / 1000)}s waiting for CI on ${short}: ${waiting.join(', ')}.\n` +
+          '  Push the changelog commit and let the suite finish, then re-run (or --skip-ci-check).',
+      )
+    }
+    if (Date.now() - lastPrint > 60_000) {
+      console.log(`${DIM('›')} waiting for CI on ${short}: ${waiting.join(', ')}`)
+      lastPrint = Date.now()
+    }
+    await Bun.sleep(10_000)
+  }
+}
+
 interface Section {
   /** Index of the `## [` heading line. */
   start: number
@@ -173,19 +251,34 @@ interface Options {
   target?: string
   dryRun: boolean
   verify: boolean
+  ciCheck: boolean
+  ciTimeoutMs: number
   push: boolean
   branch: string
 }
 
 function parseArgs(argv: string[]): Options {
-  const options: Options = { dryRun: false, verify: true, push: true, branch: 'main' }
+  const options: Options = {
+    dryRun: false,
+    verify: true,
+    ciCheck: true,
+    ciTimeoutMs: 900_000,
+    push: true,
+    branch: 'main',
+  }
   const positional: string[] = []
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i]!
     if (arg === '--dry-run') options.dryRun = true
     else if (arg === '--no-verify') options.verify = false
+    else if (arg === '--skip-ci-check') options.ciCheck = false
     else if (arg === '--no-push') options.push = false
-    else if (arg === '--allow-branch') {
+    else if (arg === '--ci-timeout') {
+      const seconds = Number(argv[i + 1])
+      if (!Number.isFinite(seconds) || seconds <= 0) fail('--ci-timeout needs a positive number.')
+      options.ciTimeoutMs = seconds * 1000
+      i += 1
+    } else if (arg === '--allow-branch') {
       const branch = argv[i + 1]
       if (!branch) fail('--allow-branch needs a branch name.')
       options.branch = branch
@@ -205,15 +298,20 @@ function printUsage(): void {
   console.log(`Usage:
   bun run release <patch|minor|major|X.Y.Z[-pre]> [--dry-run] [--no-verify] [--no-push]
   bun run release notes <version>
+  bun run release check [--ci-timeout <sec>]
 
 Flags:
   --dry-run           show the planned version, files and notes; write nothing
   --no-verify         skip \`bun run verify\`
+  --skip-ci-check     skip the required-check gate (offline drills only)
+  --ci-timeout <sec>  how long to wait for required checks (default 900)
   --no-push           commit and tag locally without pushing
-  --allow-branch <b>  release from a branch other than main`)
+  --allow-branch <b>  release from a branch other than main
+
+\`check\` waits for the required checks on HEAD and exits — useful before a release or in support.`)
 }
 
-function release(options: Options): void {
+async function release(options: Options): Promise<void> {
   const target = options.target
   if (!target) {
     printUsage()
@@ -244,6 +342,9 @@ function release(options: Options): void {
     console.log(`${WARN('dry run — nothing written')}`)
     console.log(`\n${DIM('--- package.json ---')}\n"version": "${version}"`)
     console.log(`\n${DIM(`--- CHANGELOG.md ---`)}\n${releaseBlock(version, date, notes)}`)
+    if (options.ciCheck) {
+      console.log(`\n${DIM(`--- required checks on HEAD ---`)}\n${REQUIRED_CHECKS.join('\n')}`)
+    }
     return
   }
 
@@ -267,6 +368,12 @@ function release(options: Options): void {
     if (tryCapture('git', ['ls-remote', '--tags', 'origin', `refs/tags/${tag}`])) {
       fail(`Tag ${tag} already exists on origin.`)
     }
+  }
+
+  if (options.ciCheck) {
+    await waitForCi(slug, capture('git', ['rev-parse', 'HEAD']), options.ciTimeoutMs)
+  } else {
+    console.log(WARN('skipped the required-check gate (--skip-ci-check)'))
   }
 
   // Promote Unreleased → release, bump version, and keep changelog links current.
@@ -310,6 +417,9 @@ if (argv[0] === 'notes') {
   const version = argv[1]
   if (!version) fail('Usage: bun run release notes <version>')
   printNotes(version)
+} else if (argv[0] === 'check') {
+  const options = parseArgs(argv.slice(1))
+  await waitForCi(repoSlug(), capture('git', ['rev-parse', 'HEAD']), options.ciTimeoutMs)
 } else {
-  release(parseArgs(argv))
+  await release(parseArgs(argv))
 }

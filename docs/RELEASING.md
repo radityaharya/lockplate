@@ -15,7 +15,8 @@ Related: [CHANGELOG.md](../CHANGELOG.md) · [Releases](https://github.com/radity
 git switch main && git pull
 # 1. document what changed
 $EDITOR CHANGELOG.md          # add bullets under ## [Unreleased]
-# 2. cut the release (bumps package.json, promotes the changelog section, verifies, tags, pushes)
+git add CHANGELOG.md && git commit -m "Document ..." && git push
+# 2. wait for CI to finish, then cut the release (the script refuses until it is green)
 bun run release patch         # or: minor | major | 0.2.0 | 0.2.0-rc.1
 ```
 
@@ -80,9 +81,11 @@ affect contributors' workflow.
 ## Release runbook
 
 1. **Land the changes on `main`.** CI (`verify`) must be green; E2E + OpenBao compatibility must be
-   green for anything touching the client, engines, or auth.
+   green for anything touching the client, engines, or auth. These are required checks, so a PR
+   cannot merge without them.
 2. **Update `CHANGELOG.md`.** Move nothing around — just add bullets under `## [Unreleased]`. Use
-   `### Upgrade notes` for anything an operator must do.
+   `### Upgrade notes` for anything an operator must do. Commit and push it, because the release gate
+   inspects CI on the commit you are about to tag.
 3. **Check the compatibility table** in [README.md](../README.md#openbao-compatibility) if the
    supported OpenBao versions changed.
 4. **Cut the release:**
@@ -93,10 +96,15 @@ affect contributors' workflow.
 
    The script is intentionally strict and will stop on: a dirty tree, the wrong branch, being out of
    sync with `origin/main`, a tag that already exists (locally or on the remote), an empty
-   `[Unreleased]` section, or a failing `bun run verify`. On verify failure it reverts
-   `package.json` and `CHANGELOG.md` for you.
+   `[Unreleased]` section, a failing `bun run verify`, **or any required check that is red or did not
+   run on that commit**. It waits up to 15 minutes for queued checks and reports which ones it is
+   waiting on. On verify failure it reverts `package.json` and `CHANGELOG.md` for you.
 
-   Flags: `--dry-run`, `--no-verify`, `--no-push`, `--allow-branch <name>`.
+   Flags: `--dry-run`, `--no-verify`, `--skip-ci-check` (offline drills only), `--ci-timeout <sec>`,
+   `--no-push`, `--allow-branch <name>`.
+
+   To inspect the gate without releasing: `bun run release check` waits for the same checks on `HEAD`
+   and exits.
 
 5. **Watch the automation** (all triggered by the tag push):
    - `Release` → validates the tag, re-verifies the tagged tree, creates the GitHub Release from the
@@ -118,6 +126,24 @@ affect contributors' workflow.
 ---
 
 ## What the automation does
+
+### `bun run release` gate (local, before the tag exists)
+
+A release only leaves your machine once the commit it tags has already proven itself in CI. The
+script refuses to continue unless these check runs are green on that exact SHA, waiting up to 15
+minutes for queued jobs (`--ci-timeout`):
+
+| Check run                                   | Proves                                                |
+| ------------------------------------------- | ----------------------------------------------------- |
+| `verify`                                    | Typecheck, lint, format, unit tests, production build |
+| `Browser E2E (Production Docker Container)` | Real browser journeys against the built nginx image   |
+| `OpenBao 2.2 API Integration`               | Oldest supported OpenBao server                       |
+| `OpenBao 2.5 API Integration`               | Previous supported OpenBao server                     |
+| `OpenBao latest API Integration`            | Current upstream OpenBao                              |
+
+A missing or red check stops the release. The same five contexts are required status checks on the
+`Protect main` ruleset, so a pull request cannot merge without them either. `--skip-ci-check` exists
+for offline rehearsals on a throwaway clone and must never be used to publish.
 
 ### `Release` workflow (`.github/workflows/release.yml`)
 
@@ -213,11 +239,12 @@ be on `main` for the release workflow to accept it, so merge the branch back fir
 
 ## Troubleshooting
 
-| Symptom                                                           | Cause / fix                                                                               |
-| ----------------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
-| `Tag vX.Y.Z already exists`                                       | Bump the version; tags are immutable. Delete a local-only tag with `git tag -d vX.Y.Z`.   |
-| `HEAD is not in sync with origin/main`                            | `git pull --rebase`, then re-run.                                                         |
-| `CHANGELOG.md "## [Unreleased]" has no bullet entries`            | Document the release. The changelog is the release notes.                                 |
-| Release workflow says `package.json is at ... but the tag is ...` | The tag was created by hand; delete it and use `bun run release`.                         |
-| `verify` job fails on the tag                                     | Fix on `main`, delete the tag and the draft release, re-release with a new patch version. |
-| GHCR package is private                                           | GitHub → Packages → lockplate → Package settings → Change visibility → Public.            |
+| Symptom                                                           | Cause / fix                                                                                                        |
+| ----------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
+| `Tag vX.Y.Z already exists`                                       | Bump the version; tags are immutable. Delete a local-only tag with `git tag -d vX.Y.Z`.                            |
+| `HEAD is not in sync with origin/main`                            | `git pull --rebase`, then re-run.                                                                                  |
+| `CHANGELOG.md "## [Unreleased]" has no bullet entries`            | Document the release. The changelog is the release notes.                                                          |
+| `CI is red on <sha>` / `Timed out ... waiting for CI`             | Let the required checks finish (or fix them) on `main`, then re-run. `--skip-ci-check` is only for offline drills. |
+| Release workflow says `package.json is at ... but the tag is ...` | The tag was created by hand; delete it and use `bun run release`.                                                  |
+| `verify` job fails on the tag                                     | Fix on `main`, delete the tag and the draft release, re-release with a new patch version.                          |
+| GHCR package is private                                           | GitHub → Packages → lockplate → Package settings → Change visibility → Public.                                     |

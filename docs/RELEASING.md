@@ -206,8 +206,8 @@ be on `main` for the release workflow to accept it, so merge the branch back fir
   (`gh api -X DELETE /user/packages/container/lockplate/versions/<id>`); the release notes stay up so
   people can see what happened.
 - **Wrong version in `package.json`:** the release workflow already refuses this. If a bad _release_
-  exists, mark it as a pre-release or delete it (`gh release delete vX.Y.Z --yes`) and re-tag from a
-  new commit — do not reuse the tag name with different content.
+  exists, fix or delete it (`gh release delete vX.Y.Z --yes`) and publish a new patch version. Tags
+  are immutable — never move `vX.Y.Z` to a different commit.
 
 ---
 

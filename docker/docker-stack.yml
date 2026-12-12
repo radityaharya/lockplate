@@ -18,6 +18,12 @@ services:
       timeout: 3s
       retries: 3
       start_period: 5s
+    # White-label without rebuilding: `docker config create lockplate_theme theme.css`
+    # then enable the lines below and the top-level configs block.
+    # configs:
+    #   - source: lockplate_theme
+    #     target: /usr/share/nginx/html/theme.css
+    #     mode: 0444
     deploy:
       replicas: 2
       update_config:
@@ -38,3 +44,8 @@ services:
 networks:
   openbao_internal:
     external: true
+
+# White-label theme, created once with `docker config create lockplate_theme theme.css`.
+# configs:
+#   lockplate_theme:
+#     external: true

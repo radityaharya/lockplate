@@ -123,6 +123,47 @@ License and third-party notices are shipped inside the container at `/usr/share/
 
 ---
 
+## Theming
+
+The UI is styled entirely through CSS custom properties in [src/index.css](src/index.css). The image
+ships an empty [`theme.css`](public/theme.css) that is linked next to the app stylesheet, so a
+deployment can override any token without rebuilding the SPA or keeping state anywhere:
+
+```bash
+docker run -d \
+  --name lockplate \
+  -p 8080:8080 \
+  -e OPENBAO_UPSTREAM=http://openbao:8200 \
+  -v "$PWD/theme.css:/usr/share/nginx/html/theme.css:ro" \
+  ghcr.io/radityaharya/lockplate:latest
+```
+
+```css
+/* theme.css — only the tokens you set change; the rest stay stock. */
+html:root {
+  --brand-accent: oklch(0.72 0.16 250);
+  --brand-accent-soft: oklch(0.72 0.16 250 / 0.12);
+  --brand-accent-fg: oklch(0.18 0.04 250);
+  --font-sans: 'Inter', ui-sans-serif, system-ui, sans-serif;
+}
+
+html.light {
+  --brand-accent: oklch(0.55 0.16 250);
+  --brand-accent-soft: oklch(0.55 0.16 250 / 0.1);
+}
+```
+
+- `html:root` / `html.light` outrank the built-in `:root, .dark` and `.light` blocks, so the override
+  wins no matter what order the browser loads the files in.
+- Fonts and images resolve from the same origin; drop them next to `theme.css` and reference them by
+  path (the CSP allows `font-src 'self'` and `img-src 'self'`).
+- Docker Swarm: create a [config](https://docs.docker.com/engine/swarm/configs/) and mount it at
+  `/usr/share/nginx/html/theme.css`; the commented block in [docker/docker-stack.yml](docker/docker-stack.yml)
+  shows the wiring.
+- The light/dark toggle keeps working; a custom theme only decides what each mode looks like.
+
+---
+
 ## Releases
 
 Every release is a git tag, a documented [GitHub Release](https://github.com/radityaharya/lockplate/releases), a [CHANGELOG.md](CHANGELOG.md) entry, and the container image built from the same commit. Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html); the release runbook (and what a release promises) lives in [docs/RELEASING.md](docs/RELEASING.md).

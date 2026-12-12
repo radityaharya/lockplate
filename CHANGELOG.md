@@ -8,6 +8,13 @@ documented in [docs/RELEASING.md](docs/RELEASING.md).
 
 ## [Unreleased]
 
+### Added
+
+- **Deployment theming.** The image links an empty `/theme.css` alongside the app stylesheet, so an
+  operator can white-label colours, fonts, and radii with a single read-only mount
+  (`-v ./theme.css:/usr/share/nginx/html/theme.css:ro`) — no rebuild, no backend, no state. Token
+  reference and examples in [public/theme.css](public/theme.css) and the README.
+
 ## [0.1.1] - 2026-12-12
 
 ### Changed

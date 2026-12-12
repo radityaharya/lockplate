@@ -1,0 +1,57 @@
+/*
+ * Lockplate deployment theme.
+ *
+ * The built app links this file next to its own stylesheet. It ships empty, so
+ * the default look is untouched. Mount your own copy over it to re-skin a
+ * deployment without rebuilding the image or touching React:
+ *
+ *   docker run ... \
+ *     -v "$PWD/theme.css:/usr/share/nginx/html/theme.css:ro" \
+ *     ghcr.io/radityaharya/lockplate:latest
+ *
+ * Selectors are `html:root` / `html.light` on purpose: they outrank the
+ * built-in `:root, .dark` and `.light` token blocks, so the override wins
+ * regardless of stylesheet order. Override only what you care about — any
+ * token you leave out falls back to stock Lockplate.
+ *
+ * Full token list: src/index.css. The ones people usually want:
+ *
+ *   --brand-accent          focus ring, active tab underline, primary outline
+ *   --brand-accent-fg       text/icons drawn on an accent fill
+ *   --brand-accent-soft     translucent accent for selection and pills
+ *   --bg-canvas             main pane
+ *   --bg-sidebar            sidebar
+ *   --bg-surface            inputs, popovers, table body
+ *   --bg-surface-elevated   menus, dialogs, header row
+ *   --text-fg / --text-muted / --text-subtle
+ *   --font-sans / --font-mono
+ *   --radius-md / --radius-lg
+ *
+ * Example — recolour the accent, keeping light mode readable:
+ *
+ * html:root {
+ *   --brand-accent: oklch(0.72 0.16 250);
+ *   --brand-accent-soft: oklch(0.72 0.16 250 / 0.12);
+ *   --brand-accent-fg: oklch(0.18 0.04 250);
+ * }
+ *
+ * html.light {
+ *   --brand-accent: oklch(0.55 0.16 250);
+ *   --brand-accent-soft: oklch(0.55 0.16 250 / 0.1);
+ *   --brand-accent-fg: oklch(0.99 0 0);
+ * }
+ *
+ * Example — your own typeface. Put the woff2 next to this file (or anywhere
+ * under /usr/share/nginx/html); the CSP's `font-src 'self'` allows it.
+ *
+ * @font-face {
+ *   font-family: 'Inter';
+ *   src: url('/inter.woff2') format('woff2');
+ *   font-weight: 400 600;
+ *   font-display: swap;
+ * }
+ *
+ * html:root {
+ *   --font-sans: 'Inter', ui-sans-serif, system-ui, sans-serif;
+ * }
+ */

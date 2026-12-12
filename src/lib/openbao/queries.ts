@@ -52,20 +52,16 @@ export const baoQueryKeys = {
     [...baoQueryKeys.all, 'database', 'roles', normalizeMountPath(mount)] as const,
   dbRole: (mount: string, name: string) =>
     [...baoQueryKeys.all, 'database', 'role', normalizeMountPath(mount), name] as const,
-  // --- Access control keys — added block ---
   authMethods: () => [...baoQueryKeys.all, 'access', 'auth-methods'] as const,
   sysMounts: () => [...baoQueryKeys.all, 'access', 'sys-mounts'] as const,
   identityEntities: () => [...baoQueryKeys.all, 'access', 'identity-entities'] as const,
   identityEntity: (id: string) => [...baoQueryKeys.all, 'access', 'identity-entity', id] as const,
   identityGroups: () => [...baoQueryKeys.all, 'access', 'identity-groups'] as const,
   identityGroup: (id: string) => [...baoQueryKeys.all, 'access', 'identity-group', id] as const,
-  // --- End Access control keys added block ---
-  // --- Engines keys — added block ---
   pkiIssuer: (mount: string) =>
     [...baoQueryKeys.all, 'pki', 'issuer', normalizeMountPath(mount), 'default'] as const,
   pkiCrl: (mount: string) =>
     [...baoQueryKeys.all, 'pki', 'crl', normalizeMountPath(mount)] as const,
-  // --- End Engines keys added block ---
 }
 
 export const baoQueries = {
@@ -182,7 +178,6 @@ export const baoQueries = {
       staleTime: 30_000,
     }),
 
-  // --- Engines queries — added block ---
   pkiIssuer: (client: OpenBaoClient, mount: string) =>
     queryOptions({
       queryKey: baoQueryKeys.pkiIssuer(mount),
@@ -196,7 +191,6 @@ export const baoQueries = {
       queryFn: () => client.readPkiCrlPem(mount),
       staleTime: 30_000,
     }),
-  // --- End Engines queries added block ---
 
   dbRoles: (client: OpenBaoClient, mount: string) =>
     queryOptions({
@@ -213,7 +207,6 @@ export const baoQueries = {
       staleTime: 20_000,
     }),
 
-  // --- Access control factories — added block ---
   authMethods: (client: OpenBaoClient) =>
     queryOptions({
       queryKey: baoQueryKeys.authMethods(),
@@ -257,7 +250,6 @@ export const baoQueries = {
       enabled: Boolean(id),
       staleTime: 30_000,
     }),
-  // --- End Access control factories added block ---
 }
 
 export interface DiscoveredMount {

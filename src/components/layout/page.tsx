@@ -1,6 +1,5 @@
 /**
- * Shared page scaffolding. Every authenticated screen is built from these so
- * the whole app reads as one system. Spec: docs/design/UNSLOP_SPEC.md.
+ * Shared page scaffolding so every authenticated screen reads as one system.
  */
 import * as React from 'react'
 import { Tabs as BaseTabs } from '@base-ui/react/tabs'

@@ -1044,7 +1044,10 @@ export class OpenBaoClient {
     }
   }
 
-  // --- Access control (identities, auth methods, sys mounts) — added block ---
+  // -------------------------------------------------------------------------
+  // Identity, Auth Methods & System Mounts
+  // -------------------------------------------------------------------------
+
   async listIdentityEntities(): Promise<IdentityEntitySummary[]> {
     try {
       const res = await this.requestEnvelope(
@@ -1102,18 +1105,17 @@ export class OpenBaoClient {
     const res = await this.requestEnvelope('sys/mounts', z.record(z.string(), z.unknown()))
     return parseMountRecordList(res.data, 'sys')
   }
-  // --- End Access control added block ---
 
-  // --- Critique round 1 added block (identity group create) ---
   async createIdentityGroup(name: string): Promise<void> {
     await this.requestRaw('identity/group', {
       method: 'POST',
       body: { name },
     })
   }
-  // --- End critique round 1 added block ---
 
-  // --- Engines added block (Transit rewrap, PKI issuer/CRL) ---
+  // -------------------------------------------------------------------------
+  // Transit Rewrap & PKI Issuer / CRL
+  // -------------------------------------------------------------------------
 
   async transitRewrap(mount: string, key: string, ciphertext: string, contextB64?: string) {
     const cleanMount = normalizeMountPath(mount)
@@ -1177,7 +1179,6 @@ export class OpenBaoClient {
     }
     return text
   }
-  // --- End Engines added block ---
 }
 
 export function encodeUtf8Base64(value: string): string {
@@ -1198,7 +1199,6 @@ export function decodeUtf8Base64(b64: string): string {
   return new TextDecoder().decode(bytes)
 }
 
-// --- Access control types & parsing — added block (sys/policies write/delete already exist above) ---
 export interface IdentityAlias {
   id: string
   name: string
@@ -1406,4 +1406,3 @@ function parseMountRecordList(
     .sort((a, b) => a.path.localeCompare(b.path))
   return entries as AuthMethodEntry[] & SysMountEntry[]
 }
-// --- End Access control added block ---

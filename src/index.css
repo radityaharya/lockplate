@@ -2,9 +2,8 @@
 
 /*
  * OpenBao Studio — design tokens.
- * Spec: docs/design/UNSLOP_SPEC.md. Neutral matte zinc, zero hue in greys,
- * one quiet accent, env colour only as thin rules/dots. Do not add gradients,
- * glows, blur, or new ad-hoc colours — extend this file instead.
+ * Neutral matte zinc, zero hue in greys, one quiet accent, env colour only as
+ * thin rules/dots. Extend this file instead of introducing ad-hoc colours.
  */
 
 @theme {

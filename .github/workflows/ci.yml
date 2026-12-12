@@ -32,7 +32,7 @@ jobs:
         run: bun run fmt:check
 
       - name: Unit tests
-        run: bun test src/lib/env-parser.test.ts src/lib/openbao/metadata.test.ts src/lib/openbao/schemas.test.ts src/features/kv-matrix/matrix-builder.test.ts src/features/kv-matrix/infisical-features.test.ts
+        run: bun test src/lib/env-parser.test.ts src/lib/openbao/metadata.test.ts src/lib/openbao/schemas.test.ts src/features/kv-matrix/matrix-builder.test.ts src/features/kv-matrix/matrix-tools.test.ts
 
       - name: Production build
         run: bun run build

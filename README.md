@@ -40,12 +40,12 @@ Prebuilt multi-arch images (`linux/amd64`, `linux/arm64`) are published to GHCR 
 
 ```bash
 docker run -d \
-  -p 8080:80 \
+  -p 8080:8080 \
   -e OPENBAO_UPSTREAM=http://openbao:8200 \
   ghcr.io/radityaharya/openbao-ui:latest
 ```
 
-You can also serve the static `dist/` bundle directly via Nginx or Caddy (`docker/nginx.conf`, `docker/Caddyfile`, `Dockerfile`) with `/v1/*` proxied to upstream OpenBao and `/legacy-ui/*` routed to OpenBao's native `/ui/*` admin UI.
+The container runs non-root (`nginxinc/nginx-unprivileged`, UID 101) on port `8080` with dynamic DNS resolution (`NGINX_RESOLVER`, defaulting to Docker's `127.0.0.11`). For Docker Swarm, see [docker/docker-stack.yml](docker/docker-stack.yml). You can also serve `dist/` directly via Nginx or Caddy (`docker/nginx.conf`, `docker/Caddyfile`, `Dockerfile`).
 
 ## Verification
 

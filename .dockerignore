@@ -13,6 +13,7 @@ README.md
 scripts
 docker/seed.ts
 docker/docker-compose.yml
+docker/docker-stack.yml
 docker/Caddyfile
 **/*.test.ts
 **/*.test.tsx

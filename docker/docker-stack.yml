@@ -1,0 +1,39 @@
+services:
+  openbao-ui:
+    image: ghcr.io/radityaharya/openbao-ui:latest
+    environment:
+      OPENBAO_UPSTREAM: http://openbao:8200
+      NGINX_RESOLVER: 127.0.0.11
+    ports:
+      - target: 8080
+        published: 8080
+        protocol: tcp
+        mode: ingress
+    networks:
+      - openbao_internal
+    healthcheck:
+      test: ['CMD-SHELL', 'wget -qO- http://127.0.0.1:8080/healthz >/dev/null || exit 1']
+      interval: 30s
+      timeout: 3s
+      retries: 3
+      start_period: 5s
+    deploy:
+      replicas: 2
+      update_config:
+        parallelism: 1
+        delay: 5s
+        order: start-first
+        failure_action: rollback
+      rollback_config:
+        parallelism: 1
+        delay: 5s
+      restart_policy:
+        condition: on-failure
+      resources:
+        limits:
+          cpus: '0.25'
+          memory: 64M
+
+networks:
+  openbao_internal:
+    external: true

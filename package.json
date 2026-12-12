@@ -8,7 +8,7 @@
     "dev:web": "bun --bun vite",
     "build": "bun --bun vite build",
     "preview": "bun --bun vite preview",
-    "routes:gen": "bunx tsr generate",
+    "routes:gen": "bunx --bun tsr generate",
     "test": "bun test",
     "lint": "oxlint src docker",
     "fmt": "bun fmt --no-script --ignore-pattern=src/routeTree.gen.ts src scripts docker README.md vite.config.ts",

@@ -13,17 +13,18 @@ COPY src ./src
 
 RUN bun run routes:gen && bun run build
 
-FROM nginx:1.27-alpine-slim AS runtime
+FROM nginxinc/nginx-unprivileged:1.27-alpine-slim AS runtime
 
 ENV OPENBAO_UPSTREAM=http://openbao:8200 \
-    NGINX_ENVSUBST_FILTER=OPENBAO_UPSTREAM
+    NGINX_RESOLVER=127.0.0.11 \
+    NGINX_ENVSUBST_FILTER='^(OPENBAO_UPSTREAM|NGINX_RESOLVER)$'
 
 COPY docker/nginx.conf /etc/nginx/templates/default.conf.template
 COPY --from=builder /app/dist /usr/share/nginx/html
 
-EXPOSE 80
+EXPOSE 8080
 
 HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3 \
-  CMD wget -qO- http://127.0.0.1/healthz >/dev/null || exit 1
+  CMD wget -qO- http://127.0.0.1:8080/healthz >/dev/null || exit 1
 
 CMD ["nginx", "-g", "daemon off;"]

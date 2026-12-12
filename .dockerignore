@@ -11,7 +11,12 @@ coverage
 .env.*
 README.md
 SECURITY.md
+docs
 scripts
+e2e
+playwright.config.ts
+playwright-report
+test-results
 docker/seed.ts
 docker/docker-compose.yml
 docker/docker-stack.yml

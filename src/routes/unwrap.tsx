@@ -141,7 +141,7 @@ function UnwrapSecretPage() {
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2.5">
             <BrandMark className="size-6" />
-            <span className="text-base font-semibold tracking-tight text-fg">OpenBao</span>
+            <span className="text-base font-semibold tracking-tight text-fg">Lockplate</span>
           </div>
           <Link to="/login" search={{}} className="text-xs text-fg-muted hover:text-fg">
             Sign in →
@@ -286,6 +286,10 @@ function UnwrapSecretPage() {
             ) : null}
           </div>
         )}
+
+        <footer className="mt-10 text-[11px] text-fg-subtle/80">
+          Independent UI for OpenBao. Not affiliated with or endorsed by the OpenBao project.
+        </footer>
       </div>
     </div>
   )

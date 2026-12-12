@@ -1,4 +1,5 @@
-import { createFileRoute, Navigate, Outlet, redirect, useLocation } from '@tanstack/react-router'
+import { useEffect } from 'react'
+import { createFileRoute, Outlet, redirect, useLocation, useNavigate } from '@tanstack/react-router'
 import { AppShell } from '@/components/layout/app-shell'
 import { getAuthSession, useAuthSession } from '@/features/auth/auth-store'
 
@@ -17,9 +18,17 @@ export const Route = createFileRoute('/_authenticated')({
   component: function AuthenticatedLayout() {
     const session = useAuthSession()
     const location = useLocation()
+    const navigate = useNavigate()
+    const hasToken = Boolean(session?.token)
 
-    if (!session?.token) {
-      return <Navigate to="/login" search={{ redirect: location.href }} replace />
+    useEffect(() => {
+      if (!hasToken && !location.pathname.startsWith('/login')) {
+        void navigate({ to: '/login', search: { redirect: location.href }, replace: true })
+      }
+    }, [hasToken, location.href, location.pathname, navigate])
+
+    if (!hasToken) {
+      return null
     }
 
     return (

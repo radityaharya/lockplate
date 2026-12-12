@@ -14,7 +14,7 @@ import { NewApplicationDialog } from './new-application-dialog'
 import { SidebarFooter } from './sidebar-footer'
 import { SidebarNav } from './sidebar-nav'
 
-const COLLAPSE_KEY = 'openbao-studio:sidebar-collapsed'
+const COLLAPSE_KEY = 'lockplate:sidebar-collapsed'
 
 function readCollapsed(): boolean {
   try {
@@ -147,10 +147,10 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     >
       {/* Wordmark */}
       <div className={cn('flex h-14 items-center gap-2', narrow ? 'justify-center' : 'px-4')}>
-        <Link to="/" className="flex min-w-0 items-center gap-2.5" title="OpenBao Studio">
+        <Link to="/" className="flex min-w-0 items-center gap-2.5" title="Lockplate">
           <BrandMark />
           {!narrow ? (
-            <span className="truncate text-base font-semibold tracking-tight">OpenBao</span>
+            <span className="truncate text-base font-semibold tracking-tight">Lockplate</span>
           ) : null}
         </Link>
         {!narrow ? (
@@ -230,7 +230,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             <Menu />
           </Button>
           <BrandMark className="size-4" />
-          <span className="text-sm font-semibold">OpenBao</span>
+          <span className="text-sm font-semibold">Lockplate</span>
           <Button
             size="icon-sm"
             variant="ghost"

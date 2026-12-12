@@ -1,6 +1,7 @@
 {
-  "name": "openbao-ui",
+  "name": "lockplate",
   "version": "0.1.0",
+  "license": "Apache-2.0",
   "private": true,
   "type": "module",
   "scripts": {
@@ -9,12 +10,16 @@
     "build": "bun --bun vite build",
     "preview": "bun --bun vite preview",
     "routes:gen": "bunx --bun tsr generate",
-    "test": "bun test",
-    "lint": "oxlint src docker",
-    "fmt": "bun fmt --no-script --ignore-pattern=src/routeTree.gen.ts src scripts docker README.md vite.config.ts",
-    "fmt:check": "bun fmt --no-script --check --ignore-pattern=src/routeTree.gen.ts src scripts docker README.md vite.config.ts",
+    "test": "bun test src",
+    "test:unit": "bun test src/lib/env-parser.test.ts src/lib/openbao/metadata.test.ts src/lib/openbao/schemas.test.ts src/features/kv-matrix/matrix-builder.test.ts src/features/kv-matrix/matrix-tools.test.ts",
+    "test:integration": "bun test src/lib/openbao/client.integration.test.ts",
+    "test:e2e": "playwright test",
+    "release": "bun run scripts/release.ts",
+    "lint": "oxlint src docker e2e scripts",
+    "fmt": "bun fmt --no-script --ignore-pattern=src/routeTree.gen.ts src scripts docker e2e README.md CHANGELOG.md docs/*.md vite.config.ts playwright.config.ts",
+    "fmt:check": "bun fmt --no-script --check --ignore-pattern=src/routeTree.gen.ts src scripts docker e2e README.md CHANGELOG.md docs/*.md vite.config.ts playwright.config.ts",
     "check": "bun check",
-    "verify": "bun run routes:gen && bun run check && bun run lint && bun run fmt:check && bun test && bun run build",
+    "verify": "bun run routes:gen && bun run check && bun run lint && bun run fmt:check && bun run test && bun run build",
     "bao:up": "docker compose -f docker/docker-compose.yml up -d --wait",
     "bao:down": "docker compose -f docker/docker-compose.yml down -v",
     "bao:seed": "bun run docker/seed.ts"
@@ -41,6 +46,7 @@
     "zod": "^4.6.7"
   },
   "devDependencies": {
+    "@playwright/test": "^1.66.0",
     "@tailwindcss/vite": "^4.3.5",
     "@tanstack/react-devtools": "^0.10.15",
     "@tanstack/react-query-devtools": "^5.108.7",

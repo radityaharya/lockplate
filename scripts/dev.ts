@@ -2,7 +2,7 @@
  * `bun dev` — bring up everything the UI needs, then run Vite.
  *
  *   1. docker compose up -d --wait   (OpenBao dev server + PostgreSQL, healthchecked)
- *   2. seed demo data                (only when the vault is empty; dev-mode OpenBao is in-memory)
+ *   2. seed demo data                (only when OpenBao is empty; dev-mode OpenBao is in-memory)
  *   3. vite dev server               (foreground; Ctrl+C stops Vite, containers keep running)
  *
  * Flags / env:
@@ -39,7 +39,7 @@ function run(cmd: string, args: string[], label: string) {
   if (res.status !== 0) fail(`${label} exited with code ${res.status}`)
 }
 
-async function vaultHasData(): Promise<boolean> {
+async function openbaoHasData(): Promise<boolean> {
   try {
     const res = await fetch(`${BAO_ADDR}/v1/secret/metadata/?list=true`, {
       headers: { 'X-Vault-Token': BAO_TOKEN },
@@ -66,8 +66,8 @@ async function main() {
 
     if (flags.has('--no-seed')) {
       step('Skipping seed (--no-seed)')
-    } else if (!flags.has('--seed') && (await vaultHasData())) {
-      ok('Vault already has data — skipping seed (use `bun dev --seed` to re-seed)')
+    } else if (!flags.has('--seed') && (await openbaoHasData())) {
+      ok('OpenBao already has data — skipping seed (use `bun dev --seed` to re-seed)')
     } else {
       step('Seeding demo data…')
       run(process.execPath, ['run', path.join(root, 'docker/seed.ts')], 'seed')

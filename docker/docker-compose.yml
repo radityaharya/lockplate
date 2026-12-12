@@ -1,7 +1,7 @@
 services:
   openbao:
-    image: ghcr.io/openbao/openbao:latest
-    container_name: openbao-studio-bao
+    image: ${OPENBAO_IMAGE:-ghcr.io/openbao/openbao:2.7.3}
+    container_name: lockplate-bao
     command: server -dev -dev-root-token-id=dev-root-token -dev-listen-address=0.0.0.0:8200
     environment:
       BAO_ADDR: http://127.0.0.1:8200
@@ -23,7 +23,7 @@ services:
 
   postgres:
     image: postgres:17-alpine
-    container_name: openbao-studio-pg
+    container_name: lockplate-pg
     environment:
       POSTGRES_USER: bao_admin
       POSTGRES_PASSWORD: bao_admin_pass

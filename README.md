@@ -1,54 +1,184 @@
-# OpenBao Studio
+# Lockplate
 
-A fast, zero-fork web UI for **stock upstream OpenBao** — multi-environment KV v2 secret matrices, shared secret bundles, one-time wrapped secret sharing, Transit, PKI, dynamic Database credentials, and ACL / Identity management directly over `/v1/*`.
+**A multi-environment secrets console for stock upstream OpenBao.**
 
-## Features
+[![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
+[![Release](https://img.shields.io/github/v/release/radityaharya/lockplate?display_name=tag&sort=semver)](https://github.com/radityaharya/lockplate/releases)
+[![CI](https://github.com/radityaharya/lockplate/actions/workflows/ci.yml/badge.svg)](https://github.com/radityaharya/lockplate/actions/workflows/ci.yml)
+[![Publish Container Image](https://github.com/radityaharya/lockplate/actions/workflows/publish.yml/badge.svg)](https://github.com/radityaharya/lockplate/actions/workflows/publish.yml)
 
-- **Multi-Environment KV v2 Matrix:** Side-by-side environment editing, inline staged diffs with atomic CAS commits, version history & rollback, cross-environment compare/promote, health insights, and full `.env` / JSON / shell import & export.
-- **Shared Secret Bundles:** Virtual multi-path inheritance (`secret/shared/<bundle>/<env>`) with per-app local overrides, consumer tracking, optional materialized copies, and merged CLI / K8s ESO / SDK snippets.
-- **One-Time Secret Sharing:** Create single-use OpenBao response-wrapping links unwrapped directly in the browser at `/unwrap#token=...` (keeping the token out of server logs).
-- **Cryptographic & Dynamic Engines:** Transit encrypt/decrypt/sign/verify/HMAC/rewrap, PKI leaf issuance & revocation, and dynamic PostgreSQL credentials with live lease renewal and revocation.
-- **Authentication & Governance:** OIDC/SSO, Token, Userpass, LDAP, and AppRole login, live namespace switching, path capabilities testing, ACL policy editor, and Identity entities/groups.
+Lockplate pairs a fast React SPA with a lightweight non-root `nginx` reverse proxy in front of **untouched upstream OpenBao** — giving teams side-by-side KV v2 environment matrices, staged CAS commits, shared secret bundles, one-time response-wrapped share links, cryptographic/dynamic engine workbenches, and ACL governance directly over `/v1/*`.
 
-## Stack
+> [!NOTE]
+> **Lockplate is an independent, community-built project. It is not affiliated with, endorsed by, or sponsored by OpenBao, OpenSSF, LF Projects, LLC, or The Linux Foundation.** OpenBao is a trademark of its respective owner and is used here only to describe compatibility.
 
-- **Runtime & Toolchain:** Bun (`bun test`, `bun check`, `bun fmt`, `oxlint`)
-- **Frontend:** Vite 8 + React 19 + TypeScript (strict) + Tailwind CSS v4 + Base UI
-- **Data & Routing:** TanStack Router, Query, Table, Virtual, Form, Hotkeys, Pacer + Zod v4
+![Lockplate multi-environment KV v2 secret matrix with staged inline diff and commit dock](docs/screenshots/kv-matrix.png)
 
-## Quick Start
+---
+
+## Architecture
+
+No application backend, no database, and no fork of OpenBao. Lockplate ships static assets plus an `nginx` reverse proxy that forwards `/v1/*` directly to your OpenBao cluster:
+
+```text
+                        TLS (your ingress / load balancer)
+                                       │
+┌───────────────────────────┐          ▼          ┌──────────────────────────────────────────────┐
+│ Browser                   │                     │ Trusted Internal Network                     │
+│  · Lockplate static SPA   │ ─── / & /v1/* ────▶ │  ┌────────────────────┐      ┌────────────┐  │
+│  · Token in sessionStorage│                     │  │ Lockplate (nginx)  │─/v1─▶│  OpenBao   │  │
+└───────────────────────────┘                     │  │ non-root :8080     │      │  upstream  │  │
+                                                  │  └────────────────────┘      └────────────┘  │
+                                                  └──────────────────────────────────────────────┘
+```
+
+---
+
+## Security Model
+
+> [!WARNING]
+> Lockplate handles live credentials and has **not been independently audited**. Review the source and proxy configuration, pin a release tag or image digest, serve it only over TLS, and enforce least-privilege OpenBao ACL policies.
+
+- **Proxy is part of the trust path:** There is no application backend or database, but all `/v1/*` API traffic (including `X-Vault-Token` headers and secret payloads) passes through the bundled `nginx` reverse proxy. Run it inside your trusted network behind TLS termination.
+- **Session storage:** Auth tokens live in browser `sessionStorage` (cleared when the tab closes), never `localStorage` or URL query strings. As with any browser SPA, `sessionStorage` does not protect against same-origin XSS.
+- **One-time `/unwrap` links:** Response-wrapping tokens are passed in the URL fragment (`/unwrap#token=...`) and stripped from `window.location` on load so they never reach server or proxy logs.
+- **Proxy logs:** Standard reverse-proxy access logs record request URLs (which include secret mount and key paths, though not secret values or headers). Restrict or disable `/v1/` access logging if path names are sensitive.
+- **Optional `/legacy-ui/` route:** The default [docker/nginx.conf](docker/nginx.conf) proxies `/legacy-ui/` to OpenBao's built-in UI on the same origin as an admin escape hatch. Because it shares an origin with Lockplate, a script flaw in the legacy UI could read Lockplate's `sessionStorage` token. Remove `location /legacy-ui/` (or serve it on a separate origin) if you do not need it.
+- **Container hardening & CSP:** Published images run non-root (`nginxinc/nginx-unprivileged:1.27-alpine-slim`, UID `101`, port `8080`, ~23 MB) with self-hosted scripts and fonts (`script-src 'self'`, `frame-ancestors 'none'`, `Referrer-Policy: no-referrer`). `style-src` currently permits `'unsafe-inline'` for runtime positioning styles.
+- **Zero telemetry:** Lockplate makes no outbound network requests to third-party domains.
+
+See [SECURITY.md](SECURITY.md) for vulnerability reporting and full details.
+
+---
+
+## Key Features
+
+### Multi-Environment KV v2 Matrix & Shared Bundles
+
+- Side-by-side environment editing (`development`, `staging`, `production`, or custom environments) with instant filter, sort, boolean toggles, multiline/JSON editing, and mask/reveal controls.
+- **Staged diffs with atomic CAS commits:** Edit multiple keys across environments, review the full diff in the floating dock, and commit atomically with OpenBao `check-and-set` protection.
+- **Shared secret bundles:** Link virtual bundles (`secret/shared/<bundle>/<env>`) to applications with inherited badges, per-app local overrides, consumer tracking, and merged CLI / Kubernetes ESO / SDK snippets.
+- **Version history, health insights & `.env` I/O:** Compare any two KV v2 versions, roll back safely, detect cross-environment drift, and import/export `.env`, JSON, or shell exports.
+
+### Cross-Environment Compare & Promote
+
+Diff any two environments side-by-side, inspect missing or drifted keys, and stage selective promotions into the target environment for review before committing.
+
+![Compare and promote secrets across environments](docs/screenshots/compare-promote.png)
+
+### Access Control, ACL Policies & Identities
+
+Inspect the active token lease, test path capabilities (`/v1/sys/capabilities-self`), author and edit HCL ACL policies with syntax highlighting, manage Identity entities/groups, and switch namespaces live (`X-Vault-Namespace`).
+
+![Access control and HCL ACL policy editor](docs/screenshots/access-policies.png)
+
+### One-Time Wrapped Secret Sharing
+
+Generate single-use OpenBao response-wrapping links (`sys/wrapping/wrap`) with custom TTLs. Recipients inspect envelope metadata and unwrap the payload once in the browser at `/unwrap#token=...` without needing an OpenBao account.
+
+![One-time secret unwrap page](docs/screenshots/unwrap.png)
+
+### Cryptographic & Dynamic Engines
+
+- **Transit:** Create/rotate keys and run encrypt, decrypt, sign, verify, HMAC, and rewrap operations.
+- **PKI:** Browse issued certificates, issue leaf certificates from configured roles, inspect CA chains, and revoke certificates.
+- **Database:** Generate dynamic PostgreSQL credentials on demand with live lease countdowns, renewal, and revocation.
+- **Authentication:** Sign in with OIDC/SSO, Token, Userpass, LDAP, or AppRole.
+
+---
+
+## Quick Start (Production)
+
+Multi-arch images (`linux/amd64`, `linux/arm64`) are published to GHCR on pushes to `main` and on `v*.*.*` release tags.
+
+> [!TIP]
+> Pin a release tag (e.g. `v0.1.0`) or an immutable digest (`@sha256:...`) in production. `:latest` always points at the newest **stable release**; `:main` tracks every push to `main` and may contain unreleased work.
+
+```bash
+docker run -d \
+  --name lockplate \
+  -p 8080:8080 \
+  -e OPENBAO_UPSTREAM=http://openbao:8200 \
+  ghcr.io/radityaharya/lockplate:latest
+```
+
+| Environment Variable | Default               | Purpose                                                                      |
+| -------------------- | --------------------- | ---------------------------------------------------------------------------- |
+| `OPENBAO_UPSTREAM`   | `http://openbao:8200` | Upstream OpenBao base URL proxied at `/v1/*` (supports HTTPS with SNI)       |
+| `NGINX_RESOLVER`     | `127.0.0.11`          | DNS resolver for dynamic upstream lookup (Docker/Swarm default `127.0.0.11`) |
+
+- **Docker Swarm:** Ready-to-deploy stack file in [docker/docker-stack.yml](docker/docker-stack.yml) (2 replicas, `start-first` rolling updates, `64M` memory cap, `/healthz` healthcheck).
+- **Custom Reverse Proxy:** Serve the compiled `dist/` bundle directly with [docker/nginx.conf](docker/nginx.conf) or [docker/Caddyfile](docker/Caddyfile).
+
+### Verify Image Provenance
+
+Published images include SPDX SBOMs and signed GitHub build provenance attestations:
+
+```bash
+gh attestation verify oci://ghcr.io/radityaharya/lockplate:latest \
+  --owner radityaharya
+```
+
+License and third-party notices are shipped inside the container at `/usr/share/licenses/lockplate/` and served at `/THIRD_PARTY_NOTICES.txt`.
+
+---
+
+## Releases
+
+Every release is a git tag, a documented [GitHub Release](https://github.com/radityaharya/lockplate/releases), a [CHANGELOG.md](CHANGELOG.md) entry, and the container image built from the same commit. Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html); the release runbook (and what a release promises) lives in [docs/RELEASING.md](docs/RELEASING.md).
+
+| Channel     | Image tag     | Notes                                                              |
+| ----------- | ------------- | ------------------------------------------------------------------ |
+| Stable      | `X.Y.Z`       | Recommended for production. Also moves `X.Y`, `X`, and `latest`.   |
+| Pre-release | `X.Y.Z-rc.N`  | Published as a GitHub pre-release; never receives `latest`.        |
+| Edge        | `main`        | Tip of `main`, built on every push, may be unreleased or unstable. |
+| Immutable   | `sha-<short>` | Exact commit, useful for bisecting and support.                    |
+
+The running app reports its own version in the account menu (bottom-left avatar → **Lockplate vX.Y.Z**), which is the quickest way to confirm what a deployment is running. Release tags are protected by a ruleset, and the `Release` workflow refuses tags whose `package.json` version or changelog section do not match.
+
+---
+
+## OpenBao Compatibility
+
+| OpenBao |      KV v2       |     Transit      |       PKI        |     Database     | Auth (`token`, `userpass`, `oidc`, `ldap`, `approle`) |
+| ------- | :--------------: | :--------------: | :--------------: | :--------------: | :---------------------------------------------------: |
+| `2.7.x` | Tested (`2.7.3`) | Tested (`2.7.3`) | Tested (`2.7.3`) | Tested (`2.7.3`) |                   Tested (`2.7.3`)                    |
+
+Compatibility is verified locally against pinned `ghcr.io/openbao/openbao:2.7.3` via [src/lib/openbao/client.integration.test.ts](src/lib/openbao/client.integration.test.ts) (API integration) and Playwright E2E tests. GitHub Actions runs typechecking, linting, formatting, unit tests, and production builds on every push and pull request, the browser E2E suite against the built nginx container, and a scheduled `2.2` / `2.5` / `latest` API compatibility matrix.
+
+---
+
+## Local Development
+
+Requires [Bun](https://bun.sh) and Docker (optional if bringing your own OpenBao instance).
 
 ```bash
 bun install
 bun dev
 ```
 
-`bun dev` starts OpenBao + PostgreSQL in Docker, seeds demo data when the vault is empty, and starts Vite at `http://localhost:5173`. Sign in with `dev-root-token` (or userpass `admin` / `openbao-admin`, `engineer` / `openbao-dev`).
+`bun dev` starts OpenBao `2.7.3` + PostgreSQL 17 in Docker, seeds realistic demo apps, shared bundles, policies, Transit keys, PKI roles, and Database roles when OpenBao is empty, and launches Vite at `http://localhost:5173`. Sign in with `dev-root-token` (or userpass `admin` / `openbao-admin`, `engineer` / `openbao-dev`).
 
-| Command               | What it does                                                       |
-| --------------------- | ------------------------------------------------------------------ |
-| `bun dev --seed`      | Force a re-seed even if data exists                                |
-| `bun dev --no-seed`   | Start the stack without seeding                                    |
-| `bun dev --no-docker` | Skip Docker; use your own OpenBao (`OPENBAO_URL`, `OPENBAO_TOKEN`) |
-| `bun dev --port 5174` | Extra args go straight to Vite                                     |
-| `bun run dev:web`     | Vite only                                                          |
-| `bun run bao:down`    | Stop the stack and wipe its data                                   |
+| Command                    | What it does                                                                           |
+| -------------------------- | -------------------------------------------------------------------------------------- |
+| `bun dev`                  | Start Docker OpenBao + PostgreSQL, seed if empty, start Vite                           |
+| `bun dev --seed`           | Force a re-seed even if data exists                                                    |
+| `bun dev --no-docker`      | Skip Docker; point at your own OpenBao (`OPENBAO_URL`, `OPENBAO_TOKEN`)                |
+| `bun run bao:down`         | Stop local Docker stack and wipe its volumes                                           |
+| `bun run verify`           | Run route gen, TypeScript check, `oxlint`, format check, tests, and build              |
+| `bun run test:unit`        | Run fast offline unit tests                                                            |
+| `bun run test:integration` | Run live OpenBao + PostgreSQL API integration tests                                    |
+| `bun run test:e2e`         | Run Playwright real-browser E2E suite (set `E2E_BASE_URL` for Docker)                  |
+| `bun run release patch`    | Document, verify, tag, and push a release (see [docs/RELEASING.md](docs/RELEASING.md)) |
 
-## Production Deployment
+### Tech Stack
 
-Prebuilt multi-arch images (`linux/amd64`, `linux/arm64`) are published to GHCR on every push to `main` and `v*.*.*` tag:
+- **Toolchain:** Bun (`bun test`, `bun check`, `bun fmt`, `oxlint`)
+- **Frontend:** Vite 8 + React 19 + TypeScript (strict) + Tailwind CSS v4 + Base UI
+- **Data & Routing:** TanStack Router, Query, Table, Virtual, Form, Hotkeys, Pacer + Zod v4
 
-```bash
-docker run -d \
-  -p 8080:8080 \
-  -e OPENBAO_UPSTREAM=http://openbao:8200 \
-  ghcr.io/radityaharya/openbao-ui:latest
-```
+---
 
-The container runs non-root (`nginxinc/nginx-unprivileged`, UID 101) on port `8080` with dynamic DNS resolution (`NGINX_RESOLVER`, defaulting to Docker's `127.0.0.11`). For Docker Swarm, see [docker/docker-stack.yml](docker/docker-stack.yml). You can also serve `dist/` directly via Nginx or Caddy (`docker/nginx.conf`, `docker/Caddyfile`, `Dockerfile`).
+## License
 
-## Verification
-
-```bash
-bun run verify
-```
+Licensed under the [Apache License, Version 2.0](LICENSE). See [NOTICE](NOTICE) for project attribution and [THIRD_PARTY_NOTICES.txt](THIRD_PARTY_NOTICES.txt) for bundled library and font licenses (including SIL Open Font License 1.1 for IBM Plex Sans and JetBrains Mono).

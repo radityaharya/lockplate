@@ -170,17 +170,22 @@ export function SidebarFooter({
               OpenBao legacy UI
             </DropdownMenuItem>
             <DropdownMenuSeparator />
-            <div className="flex items-center justify-between px-2 py-1.5 text-xs text-fg-subtle">
-              <span>Server</span>
-              <span className="flex items-center gap-1.5 font-mono">
-                <span
-                  className={cn(
-                    'size-1.5 rounded-full',
-                    healthQuery.data && !healthQuery.data.sealed ? 'bg-success' : 'bg-warning',
-                  )}
-                />
-                {healthQuery.data ? `v${healthQuery.data.version}` : '—'}
-              </span>
+            <div className="px-2 py-1.5 text-xs text-fg-subtle">
+              <div className="flex items-center justify-between">
+                <span>OpenBao</span>
+                <span className="flex items-center gap-1.5 font-mono">
+                  <span
+                    className={cn(
+                      'size-1.5 rounded-full',
+                      healthQuery.data && !healthQuery.data.sealed ? 'bg-success' : 'bg-warning',
+                    )}
+                  />
+                  {healthQuery.data ? `v${healthQuery.data.version}` : '—'}
+                </span>
+              </div>
+              <p className="mt-1 text-[11px] leading-snug text-fg-subtle/80">
+                Independent UI for OpenBao. Not affiliated with or endorsed by the OpenBao project.
+              </p>
             </div>
             <DropdownMenuSeparator />
             <DropdownMenuItem destructive onClick={handleSignOut}>

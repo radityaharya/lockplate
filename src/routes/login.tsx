@@ -58,7 +58,7 @@ function LoginPage() {
       <div className="flex w-full max-w-90 flex-col">
         <div className="flex items-center gap-2.5">
           <BrandMark className="size-6" />
-          <span className="text-base font-semibold tracking-tight text-fg">OpenBao</span>
+          <span className="text-base font-semibold tracking-tight text-fg">Lockplate</span>
         </div>
 
         <h1 className="mt-10 text-xl font-medium text-fg">Sign in</h1>
@@ -141,20 +141,25 @@ function LoginPage() {
           </p>
         ) : null}
 
-        <footer className="mt-10 flex flex-wrap items-center gap-2 text-xs text-fg-subtle">
-          <span>{health?.version ? `OpenBao v${health.version}` : 'OpenBao'}</span>
-          <span aria-hidden>·</span>
-          <Link to="/unwrap" className="hover:text-fg-muted">
-            Unwrap share link
-          </Link>
-          <span aria-hidden>·</span>
-          <a
-            href="/legacy-ui/"
-            className="inline-flex items-center gap-1 outline-none hover:text-fg-muted focus-visible:ring-2 focus-visible:ring-accent/40"
-          >
-            Open legacy UI
-            <ExternalLink className="size-3.5" />
-          </a>
+        <footer className="mt-10 space-y-2 text-xs text-fg-subtle">
+          <div className="flex flex-wrap items-center gap-2">
+            <span>{health?.version ? `OpenBao v${health.version}` : 'OpenBao'}</span>
+            <span aria-hidden>·</span>
+            <Link to="/unwrap" className="hover:text-fg-muted">
+              Unwrap share link
+            </Link>
+            <span aria-hidden>·</span>
+            <a
+              href="/legacy-ui/"
+              className="inline-flex items-center gap-1 outline-none hover:text-fg-muted focus-visible:ring-2 focus-visible:ring-accent/40"
+            >
+              Open legacy UI
+              <ExternalLink className="size-3.5" />
+            </a>
+          </div>
+          <p className="text-[11px] text-fg-subtle/80">
+            Independent UI for OpenBao. Not affiliated with or endorsed by the OpenBao project.
+          </p>
         </footer>
       </div>
     </div>

@@ -11,6 +11,7 @@ coverage
 .env.*
 README.md
 SECURITY.md
+docs
 scripts
 docker/seed.ts
 docker/docker-compose.yml

@@ -558,7 +558,7 @@ async function seedPki(): Promise<void> {
       method: 'POST',
       body: {
         common_name: 'OpenBao Internal Root CA',
-        issuer_name: 'openbao-studio-root',
+        issuer_name: 'lockplate-root',
         ttl: '87600h',
       },
     })
@@ -840,7 +840,7 @@ async function main(): Promise<void> {
   await seedDatabase()
   const { developerToken } = await seedPoliciesAndAuth()
 
-  console.log('\n✅ OpenBao Studio seed complete!\n')
+  console.log('\n✅ Lockplate seed complete!\n')
   console.log(`  URL:                 http://localhost:5173`)
   console.log(`  OpenBao API:         ${BAO_ADDR}`)
   console.log(`  Admin Root Token:    ${BAO_TOKEN}`)

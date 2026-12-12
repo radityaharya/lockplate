@@ -16,6 +16,9 @@ on:
       - src/**
       - public/**
       - index.html
+      - LICENSE
+      - NOTICE
+      - THIRD_PARTY_NOTICES.txt
       - .github/workflows/publish.yml
   workflow_dispatch:
 

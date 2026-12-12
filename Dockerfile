@@ -20,6 +20,8 @@ ENV OPENBAO_UPSTREAM=http://openbao:8200 \
     NGINX_ENVSUBST_FILTER='^(OPENBAO_UPSTREAM|NGINX_RESOLVER)$'
 
 COPY docker/nginx.conf /etc/nginx/templates/default.conf.template
+COPY LICENSE NOTICE THIRD_PARTY_NOTICES.txt /usr/share/licenses/lockplate/
+COPY THIRD_PARTY_NOTICES.txt /usr/share/nginx/html/THIRD_PARTY_NOTICES.txt
 COPY --from=builder /app/dist /usr/share/nginx/html
 
 EXPOSE 8080

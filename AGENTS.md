@@ -96,7 +96,8 @@ The script refuses a dirty tree, a wrong branch, an out-of-sync remote, an exist
 changelog section, a failing `bun run verify`, and any red or missing required check. The `Release`
 workflow then re-validates the tag against `package.json`, `main` ancestry, and the changelog before
 publishing notes; `Publish Container Image` builds `linux/amd64` + `linux/arm64` with SBOM and
-provenance. Full details: [docs/RELEASING.md](docs/RELEASING.md).
+provenance. Run `bun run release check` to exercise the same gate on `HEAD` without releasing. Full
+details: [docs/RELEASING.md](docs/RELEASING.md).
 
 ## Changing code
 

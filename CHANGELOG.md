@@ -8,6 +8,13 @@ documented in [docs/RELEASING.md](docs/RELEASING.md).
 
 ## [Unreleased]
 
+### Changed
+
+- Container base image updated from `nginx:1.27-alpine-slim` to `nginx:1.31-alpine-slim`; the
+  runtime is still unprivileged (UID `101`) on port `8080`.
+- GitHub Actions bumped to their current majors (checkout v7, cache v6, setup-buildx v4,
+  build-push v7, login v4, metadata v6, upload-artifact v7, attest-build-provenance v4).
+
 ## [0.1.0] - 2026-12-12
 
 First public release. Lockplate is an independent, dark-mode control plane for OpenBao: a static

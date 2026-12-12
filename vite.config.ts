@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import tailwindcss from '@tailwindcss/vite'
@@ -7,8 +8,14 @@ import { defineConfig } from 'vite'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const openbaoTarget = process.env.OPENBAO_URL ?? 'http://127.0.0.1:8200'
+const { version } = JSON.parse(readFileSync(path.join(__dirname, 'package.json'), 'utf8')) as {
+  version: string
+}
 
 export default defineConfig({
+  define: {
+    __APP_VERSION__: JSON.stringify(version),
+  },
   plugins: [
     tanstackRouter({
       target: 'react',

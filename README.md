@@ -3,6 +3,7 @@
 **A multi-environment secrets console for stock upstream OpenBao.**
 
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
+[![Release](https://img.shields.io/github/v/release/radityaharya/lockplate?display_name=tag&sort=semver)](https://github.com/radityaharya/lockplate/releases)
 [![CI](https://github.com/radityaharya/lockplate/actions/workflows/ci.yml/badge.svg)](https://github.com/radityaharya/lockplate/actions/workflows/ci.yml)
 [![Publish Container Image](https://github.com/radityaharya/lockplate/actions/workflows/publish.yml/badge.svg)](https://github.com/radityaharya/lockplate/actions/workflows/publish.yml)
 
@@ -88,10 +89,10 @@ Generate single-use OpenBao response-wrapping links (`sys/wrapping/wrap`) with c
 
 ## Quick Start (Production)
 
-Multi-arch images (`linux/amd64`, `linux/arm64`) are published to GHCR on pushes to `main` and `v*.*.*` tags.
+Multi-arch images (`linux/amd64`, `linux/arm64`) are published to GHCR on pushes to `main` and on `v*.*.*` release tags.
 
 > [!TIP]
-> Pin a release tag (e.g. `v0.1.0`) or immutable digest (`@sha256:...`) in production — `:latest` tracks every push to `main`.
+> Pin a release tag (e.g. `v0.1.0`) or an immutable digest (`@sha256:...`) in production. `:latest` always points at the newest **stable release**; `:main` tracks every push to `main` and may contain unreleased work.
 
 ```bash
 docker run -d \
@@ -122,13 +123,28 @@ License and third-party notices are shipped inside the container at `/usr/share/
 
 ---
 
+## Releases
+
+Every release is a git tag, a documented [GitHub Release](https://github.com/radityaharya/lockplate/releases), a [CHANGELOG.md](CHANGELOG.md) entry, and the container image built from the same commit. Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html); the release runbook (and what a release promises) lives in [docs/RELEASING.md](docs/RELEASING.md).
+
+| Channel     | Image tag     | Notes                                                              |
+| ----------- | ------------- | ------------------------------------------------------------------ |
+| Stable      | `X.Y.Z`       | Recommended for production. Also moves `X.Y`, `X`, and `latest`.   |
+| Pre-release | `X.Y.Z-rc.N`  | Published as a GitHub pre-release; never receives `latest`.        |
+| Edge        | `main`        | Tip of `main`, built on every push, may be unreleased or unstable. |
+| Immutable   | `sha-<short>` | Exact commit, useful for bisecting and support.                    |
+
+The running app reports its own version in the account menu (bottom-left avatar → **Lockplate vX.Y.Z**), which is the quickest way to confirm what a deployment is running. Release tags are protected by a ruleset, and the `Release` workflow refuses tags whose `package.json` version or changelog section do not match.
+
+---
+
 ## OpenBao Compatibility
 
 | OpenBao |      KV v2       |     Transit      |       PKI        |     Database     | Auth (`token`, `userpass`, `oidc`, `ldap`, `approle`) |
 | ------- | :--------------: | :--------------: | :--------------: | :--------------: | :---------------------------------------------------: |
 | `2.7.x` | Tested (`2.7.3`) | Tested (`2.7.3`) | Tested (`2.7.3`) | Tested (`2.7.3`) |                   Tested (`2.7.3`)                    |
 
-Compatibility is verified locally against pinned `ghcr.io/openbao/openbao:2.7.3` via [src/lib/openbao/client.integration.test.ts](src/lib/openbao/client.integration.test.ts) (API integration) and Playwright E2E tests. GitHub Actions CI currently runs typechecking, linting, formatting, unit tests, and production builds on every push and pull request.
+Compatibility is verified locally against pinned `ghcr.io/openbao/openbao:2.7.3` via [src/lib/openbao/client.integration.test.ts](src/lib/openbao/client.integration.test.ts) (API integration) and Playwright E2E tests. GitHub Actions runs typechecking, linting, formatting, unit tests, and production builds on every push and pull request, the browser E2E suite against the built nginx container, and a scheduled `2.2` / `2.5` / `latest` API compatibility matrix.
 
 ---
 
@@ -143,16 +159,17 @@ bun dev
 
 `bun dev` starts OpenBao `2.7.3` + PostgreSQL 17 in Docker, seeds realistic demo apps, shared bundles, policies, Transit keys, PKI roles, and Database roles when OpenBao is empty, and launches Vite at `http://localhost:5173`. Sign in with `dev-root-token` (or userpass `admin` / `openbao-admin`, `engineer` / `openbao-dev`).
 
-| Command                    | What it does                                                              |
-| -------------------------- | ------------------------------------------------------------------------- |
-| `bun dev`                  | Start Docker OpenBao + PostgreSQL, seed if empty, start Vite              |
-| `bun dev --seed`           | Force a re-seed even if data exists                                       |
-| `bun dev --no-docker`      | Skip Docker; point at your own OpenBao (`OPENBAO_URL`, `OPENBAO_TOKEN`)   |
-| `bun run bao:down`         | Stop local Docker stack and wipe its volumes                              |
-| `bun run verify`           | Run route gen, TypeScript check, `oxlint`, format check, tests, and build |
-| `bun run test:unit`        | Run fast offline unit tests                                               |
-| `bun run test:integration` | Run live OpenBao + PostgreSQL API integration tests                       |
-| `bun run test:e2e`         | Run Playwright real-browser E2E suite (set `E2E_BASE_URL` for Docker)     |
+| Command                    | What it does                                                                           |
+| -------------------------- | -------------------------------------------------------------------------------------- |
+| `bun dev`                  | Start Docker OpenBao + PostgreSQL, seed if empty, start Vite                           |
+| `bun dev --seed`           | Force a re-seed even if data exists                                                    |
+| `bun dev --no-docker`      | Skip Docker; point at your own OpenBao (`OPENBAO_URL`, `OPENBAO_TOKEN`)                |
+| `bun run bao:down`         | Stop local Docker stack and wipe its volumes                                           |
+| `bun run verify`           | Run route gen, TypeScript check, `oxlint`, format check, tests, and build              |
+| `bun run test:unit`        | Run fast offline unit tests                                                            |
+| `bun run test:integration` | Run live OpenBao + PostgreSQL API integration tests                                    |
+| `bun run test:e2e`         | Run Playwright real-browser E2E suite (set `E2E_BASE_URL` for Docker)                  |
+| `bun run release patch`    | Document, verify, tag, and push a release (see [docs/RELEASING.md](docs/RELEASING.md)) |
 
 ### Tech Stack
 

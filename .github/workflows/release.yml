@@ -1,0 +1,160 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*.*.*']
+
+permissions: {}
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    name: Verify tagged tree
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: 1.4.5
+
+      - name: Cache Bun dependencies
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+          restore-keys: |
+            bun-${{ runner.os }}-
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Generate route tree
+        run: bun run routes:gen
+
+      - name: Typecheck
+        run: bun run check
+
+      - name: Lint
+        run: bun run lint
+
+      - name: Format check
+        run: bun run fmt:check
+
+      - name: Unit tests
+        run: bun test src/lib/env-parser.test.ts src/lib/openbao/metadata.test.ts src/lib/openbao/schemas.test.ts src/features/kv-matrix/matrix-builder.test.ts src/features/kv-matrix/matrix-tools.test.ts
+
+      - name: Production build
+        run: bun run build
+
+  release:
+    name: Publish GitHub Release
+    needs: verify
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: 1.4.5
+
+      - name: Validate release tag
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          if ! [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::Tag $TAG is not a release tag (expected vX.Y.Z or vX.Y.Z-pre)."
+            exit 1
+          fi
+          version="${TAG#v}"
+          pkg="$(node -p "require('./package.json').version")"
+          if [[ "$pkg" != "$version" ]]; then
+            echo "::error::package.json is at $pkg but the tag is $TAG. Run \`bun run release\` instead of tagging by hand."
+            exit 1
+          fi
+          git fetch --quiet --no-tags origin main
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+            echo "::error::$TAG points at $GITHUB_SHA, which is not on main."
+            exit 1
+          fi
+          echo "TAG=$TAG" >> "$GITHUB_ENV"
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+
+      - name: Compose release notes
+        env:
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          image="ghcr.io/${REPO,,}"
+          base="${VERSION%%-*}"
+          major="${base%%.*}"
+          minor="${base#*.}"
+          minor="${minor%%.*}"
+          bun scripts/release.ts notes "$VERSION" > /tmp/notes.md
+          {
+            cat /tmp/notes.md
+            cat <<EOF
+
+          ---
+
+          ### Container image
+
+          Multi-arch (\`linux/amd64\`, \`linux/arm64\`) images are published for this release with SPDX
+          SBOMs and signed build provenance attestations:
+
+          \`\`\`bash
+          docker pull ${image}:${VERSION}
+          \`\`\`
+
+          | Tag | Meaning |
+          | --- | --- |
+          | \`${VERSION}\` | This exact release (recommended for production) |
+          | \`${major}.${minor}\` | Latest patch of this minor release line |
+          | \`${major}\` | Latest release of this major line |
+          | \`sha-<short>\` | The exact commit this release was built from |
+          | \`latest\` | Newest stable release (never a pre-release) |
+
+          Verify provenance before deploying:
+
+          \`\`\`bash
+          gh attestation verify oci://${image}:${VERSION} --owner ${REPO%%/*}
+          \`\`\`
+
+          Prefer an immutable digest? Browse the [package versions](https://github.com/${REPO}/pkgs/container/${REPO#*/}) and deploy
+          \`${image}@sha256:…\`. Full tag policy: [docs/RELEASING.md](https://github.com/${REPO}/blob/main/docs/RELEASING.md#container-tags).
+
+          Full changelog: [CHANGELOG.md](https://github.com/${REPO}/blob/${TAG}/CHANGELOG.md)
+          EOF
+          } > /tmp/release-body.md
+          cat /tmp/release-body.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Create or update release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          args=(--title "Lockplate $TAG" --notes-file /tmp/release-body.md)
+          if [[ "$VERSION" == *-* ]]; then
+            args+=(--prerelease)
+          else
+            args+=(--latest)
+          fi
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release edit "$TAG" "${args[@]}"
+          else
+            gh release create "$TAG" --verify-tag "${args[@]}"
+          fi
+          gh release view "$TAG" --json url --jq '.url' >> "$GITHUB_STEP_SUMMARY"

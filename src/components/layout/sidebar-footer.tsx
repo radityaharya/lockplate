@@ -174,6 +174,10 @@ export function SidebarFooter({
             <DropdownMenuSeparator />
             <div className="px-2 py-1.5 text-xs text-fg-subtle">
               <div className="flex items-center justify-between">
+                <span>Lockplate</span>
+                <span className="font-mono">v{__APP_VERSION__}</span>
+              </div>
+              <div className="flex items-center justify-between">
                 <span>OpenBao</span>
                 <span className="flex items-center gap-1.5 font-mono">
                   <span

@@ -36,7 +36,16 @@ bun dev
 
 ## Production Deployment
 
-Serve the static `dist/` bundle via Nginx or Caddy (`docker/nginx.conf`, `docker/Caddyfile`, `Dockerfile`) with `/v1/*` proxied directly to upstream OpenBao and `/legacy-ui/*` routed to OpenBao's native `/ui/*` admin UI.
+Prebuilt multi-arch images (`linux/amd64`, `linux/arm64`) are published to GHCR on every push to `main` and `v*.*.*` tag:
+
+```bash
+docker run -d \
+  -p 8080:80 \
+  -e OPENBAO_UPSTREAM=http://openbao:8200 \
+  ghcr.io/radityaharya/openbao-ui:latest
+```
+
+You can also serve the static `dist/` bundle directly via Nginx or Caddy (`docker/nginx.conf`, `docker/Caddyfile`, `Dockerfile`) with `/v1/*` proxied to upstream OpenBao and `/legacy-ui/*` routed to OpenBao's native `/ui/*` admin UI.
 
 ## Verification
 

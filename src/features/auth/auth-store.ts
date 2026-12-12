@@ -63,6 +63,21 @@ export function setAuthSession(session: AuthSession): void {
   notify()
 }
 
+export function setAuthNamespace(namespace: string | undefined, queryClient?: QueryClient): void {
+  if (!memorySession) return
+  const cleanNs = namespace?.trim().replace(/^\/+|\/+$/g, '') || undefined
+  if (memorySession.namespace === cleanNs) return
+  memorySession = {
+    ...memorySession,
+    namespace: cleanNs,
+  }
+  if (typeof window !== 'undefined') {
+    window.sessionStorage.setItem(SESSION_KEY, JSON.stringify(memorySession))
+  }
+  queryClient?.clear()
+  notify()
+}
+
 export function clearAuthSession(queryClient?: QueryClient): void {
   memorySession = null
   lastAutoRenewedCycleKey = null

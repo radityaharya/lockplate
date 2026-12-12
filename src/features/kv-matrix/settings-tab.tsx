@@ -110,7 +110,12 @@ export function SettingsTab({
   const saveChanges = async () => {
     setSaving(true)
     try {
-      const n = await saveAppUiMetadata(ctx, { owner, description, tags })
+      const n = await saveAppUiMetadata(ctx, {
+        owner,
+        description,
+        tags,
+        shared: appMetadata.shared,
+      })
       toast.success(n > 0 ? 'Saved changes' : 'No writable environment metadata')
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Failed to save')

@@ -22,6 +22,8 @@ export interface AppUiMetadata {
   owner: string
   description: string
   tags: string[]
+  /** Shared bundle names (under `shared/<bundle>/`) virtually linked by this application. */
+  shared?: string[]
 }
 
 export interface ParsedCustomMetadata {
@@ -71,6 +73,10 @@ export function parseCustomMetadata(
       .split(',')
       .map((t) => t.trim())
       .filter(Boolean),
+    shared: (input['ui.shared'] ?? '')
+      .split(',')
+      .map((s) => s.trim().replace(/^\/+|\/+$/g, ''))
+      .filter(Boolean),
   }
 
   const keys: Record<string, KeyUiMetadata> = {}
@@ -83,7 +89,7 @@ export function parseCustomMetadata(
       oversizedKeys.push(k)
     }
 
-    if (k === 'ui.owner' || k === 'ui.desc' || k === 'ui.tags') {
+    if (k === 'ui.owner' || k === 'ui.desc' || k === 'ui.tags' || k === 'ui.shared') {
       continue
     }
 
@@ -151,6 +157,17 @@ export function serializeCustomMetadata(params: {
     customMetadata['ui.tags'] = cleanAppTags.join(',')
   } else {
     delete customMetadata['ui.tags']
+  }
+
+  const cleanShared = [
+    ...new Set(
+      (params.app.shared ?? []).map((s) => s.trim().replace(/^\/+|\/+$/g, '')).filter(Boolean),
+    ),
+  ]
+  if (cleanShared.length > 0) {
+    customMetadata['ui.shared'] = cleanShared.join(',')
+  } else {
+    delete customMetadata['ui.shared']
   }
 
   for (const [secretKey, meta] of Object.entries(params.keys)) {

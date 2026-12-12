@@ -294,12 +294,107 @@ function formatDotEnvValue(value: string): string {
 
 const VALID_SHELL_IDENTIFIER = /^[A-Za-z_][A-Za-z0-9_]*$/
 
-export function serializeSecrets(entries: Record<string, string>, format: ExportFormat): string {
+export interface ExpandEnvResult {
+  entries: Record<string, string>
+  expandedKeys: string[]
+  unresolved: Array<{ key: string; ref: string }>
+}
+
+const EXPAND_REF_RE = /\$\{([A-Za-z_][A-Za-z0-9_]*)(?:(:?-)([^}]*))?\}/g
+
+/**
+ * Expand `${VAR}` and `${VAR:-default}` / `${VAR-default}` references across parsed entries,
+ * falling back to existing target-environment values when not present in the incoming file.
+ * Circular references are detected and left unexpanded.
+ */
+export function expandEnvReferences(
+  entries: Record<string, string>,
+  fallback: Record<string, string> = {},
+): ExpandEnvResult {
+  const resolved: Record<string, string> = {}
+  const expandedSet = new Set<string>()
+  const unresolved: Array<{ key: string; ref: string }> = []
+  const unresolvedSeen = new Set<string>()
+
+  const resolveKey = (key: string, stack: Set<string>): string | undefined => {
+    if (key in resolved) return resolved[key]
+    if (!(key in entries)) return fallback[key]
+    if (stack.has(key)) return entries[key]
+
+    const raw = entries[key] ?? ''
+    stack.add(key)
+    let changed = false
+    const out = raw.replace(
+      EXPAND_REF_RE,
+      (match: string, refName: string, op?: string, defVal?: string) => {
+        if (stack.has(refName)) {
+          const sig = `${key}:${refName}`
+          if (!unresolvedSeen.has(sig)) {
+            unresolvedSeen.add(sig)
+            unresolved.push({ key, ref: refName })
+          }
+          return match
+        }
+        const looked = resolveKey(refName, stack)
+        if (looked !== undefined && (op !== ':-' || looked !== '')) {
+          changed = true
+          return looked
+        }
+        if (op === ':-' || op === '-') {
+          changed = true
+          return defVal ?? ''
+        }
+        const sig = `${key}:${refName}`
+        if (!unresolvedSeen.has(sig)) {
+          unresolvedSeen.add(sig)
+          unresolved.push({ key, ref: refName })
+        }
+        return match
+      },
+    )
+    stack.delete(key)
+    if (changed) expandedSet.add(key)
+    resolved[key] = out
+    return out
+  }
+
+  for (const key of Object.keys(entries)) {
+    resolveKey(key, new Set())
+  }
+
+  return {
+    entries: resolved,
+    expandedKeys: [...expandedSet].sort((a, b) => a.localeCompare(b)),
+    unresolved,
+  }
+}
+
+export interface SerializeSecretsOptions {
+  /** Optional per-key descriptions emitted as `#` comments in `.env` and `shell` formats. */
+  comments?: Record<string, string>
+}
+
+export function serializeSecrets(
+  entries: Record<string, string>,
+  format: ExportFormat,
+  options?: SerializeSecretsOptions,
+): string {
   const keys = Object.keys(entries).sort((a, b) => a.localeCompare(b))
+  const comments = options?.comments
   if (format === 'json') {
     const ordered: Record<string, string> = {}
     for (const k of keys) ordered[k] = entries[k] ?? ''
     return JSON.stringify(ordered, null, 2)
+  }
+  const formatCommentLines = (key: string): string => {
+    const raw = comments?.[key]?.trim()
+    if (!raw) return ''
+    return (
+      raw
+        .split(/\r?\n/)
+        .map((line) => `# ${line.trim()}`)
+        .join('\n') + '\n'
+    )
   }
   if (format === 'shell') {
     return keys
@@ -309,7 +404,7 @@ export function serializeSecrets(entries: Record<string, string>, format: Export
           return `# skipped invalid shell identifier: ${safeName}`
         }
         const val = (entries[k] ?? '').replace(/'/g, `'"'"'`)
-        return `export ${k}='${val}'`
+        return `${formatCommentLines(k)}export ${k}='${val}'`
       })
       .join('\n')
   }
@@ -319,7 +414,7 @@ export function serializeSecrets(entries: Record<string, string>, format: Export
         const safeName = k.replace(/[\r\n]+/g, ' ').slice(0, 64)
         return `# skipped invalid dotenv key: ${safeName}`
       }
-      return `${k}=${formatDotEnvValue(entries[k] ?? '')}`
+      return `${formatCommentLines(k)}${k}=${formatDotEnvValue(entries[k] ?? '')}`
     })
     .join('\n')
 }

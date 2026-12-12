@@ -4,6 +4,7 @@ import { toast } from 'sonner'
 import { buttonVariants } from '@/components/ui/button'
 import {
   DropdownMenu,
+  DropdownMenuCheckboxItem,
   DropdownMenuContent,
   DropdownMenuGroup,
   DropdownMenuItem,
@@ -18,7 +19,12 @@ export interface EnvExportMenuProps {
   env: string
   secrets: Record<string, string>
   appName: string
+  /** Optional inherited shared secrets merged underneath `secrets` when opted in. */
+  sharedSecrets?: Record<string, string>
+  /** Optional key descriptions emitted as `#` comments in `.env` / `shell` exports. */
+  comments?: Record<string, string>
   triggerLabel?: string
+  variant?: 'pill' | 'outline' | 'secondary' | 'ghost'
   size?: 'xs' | 'sm' | 'default'
 }
 
@@ -59,15 +65,26 @@ export function EnvExportMenu({
   env,
   secrets,
   appName,
+  sharedSecrets,
+  comments,
   triggerLabel,
+  variant = 'outline',
   size = 'sm',
 }: EnvExportMenuProps) {
   const [recentAction, setRecentAction] = useState<string | null>(null)
-  const keyCount = Object.keys(secrets).length
+  const [includeComments, setIncludeComments] = useState(false)
+  const [includeShared, setIncludeShared] = useState(true)
+
+  const hasShared = Boolean(sharedSecrets && Object.keys(sharedSecrets).length > 0)
+  const hasComments = Boolean(comments && Object.values(comments).some((c) => c.trim().length > 0))
+  const effectiveSecrets = hasShared && includeShared ? { ...sharedSecrets, ...secrets } : secrets
+  const keyCount = Object.keys(effectiveSecrets).length
 
   async function handleCopy(format: ExportFormat) {
     try {
-      const serialized = serializeSecrets(secrets, format)
+      const serialized = serializeSecrets(effectiveSecrets, format, {
+        comments: includeComments ? comments : undefined,
+      })
       await navigator.clipboard.writeText(serialized)
       setRecentAction(`copy:${format}`)
       toast.success(
@@ -81,7 +98,9 @@ export function EnvExportMenu({
 
   function handleDownload(format: ExportFormat) {
     try {
-      const serialized = serializeSecrets(secrets, format)
+      const serialized = serializeSecrets(effectiveSecrets, format, {
+        comments: includeComments ? comments : undefined,
+      })
       const meta = FORMAT_META[format]
       const safeApp = sanitizeFilenamePart(appName, 'secrets')
       const safeEnv = sanitizeFilenamePart(env, 'env')
@@ -108,19 +127,42 @@ export function EnvExportMenu({
 
   return (
     <DropdownMenu>
-      <DropdownMenuTrigger className={cn(buttonVariants({ variant: 'outline', size }), 'gap-1.5')}>
+      <DropdownMenuTrigger className={cn(buttonVariants({ variant, size }), 'gap-1.5')}>
         {recentAction ? <Check className="size-3.5" /> : <Download className="size-3.5" />}
         <span>{triggerLabel ?? 'Export'}</span>
         <ChevronDown className="size-3" />
       </DropdownMenuTrigger>
 
-      <DropdownMenuContent align="end" className="w-56">
+      <DropdownMenuContent align="end" className="w-60">
         <div className="flex items-center justify-between px-2 py-1.5 text-2xs text-fg-muted">
           <span className="truncate font-mono text-fg">{env || 'secret'}</span>
           <span className="shrink-0 font-mono text-2xs text-fg-subtle tabular-nums">
             {keyCount} {keyCount === 1 ? 'key' : 'keys'}
           </span>
         </div>
+        {hasShared || hasComments ? (
+          <>
+            <DropdownMenuSeparator />
+            <DropdownMenuGroup>
+              {hasShared ? (
+                <DropdownMenuCheckboxItem
+                  checked={includeShared}
+                  onCheckedChange={(checked) => setIncludeShared(Boolean(checked))}
+                >
+                  Include linked shared keys
+                </DropdownMenuCheckboxItem>
+              ) : null}
+              {hasComments ? (
+                <DropdownMenuCheckboxItem
+                  checked={includeComments}
+                  onCheckedChange={(checked) => setIncludeComments(Boolean(checked))}
+                >
+                  Include descriptions as # comments
+                </DropdownMenuCheckboxItem>
+              ) : null}
+            </DropdownMenuGroup>
+          </>
+        ) : null}
         <DropdownMenuSeparator />
 
         <DropdownMenuGroup>

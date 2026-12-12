@@ -21,6 +21,7 @@ export interface CommandPaletteProps {
   open: boolean
   onOpenChange: (open: boolean) => void
   appsByMount: Array<{ mount: string; apps: string[] }>
+  sharedByMount?: Array<{ mount: string; bundles: string[] }>
   transitMounts: DiscoveredMount[]
   pkiMounts: DiscoveredMount[]
   dbMounts: DiscoveredMount[]
@@ -30,6 +31,7 @@ export interface CommandPaletteProps {
 }
 
 interface SecretIndexItem {
+  kind: 'app' | 'shared'
   mount: string
   app: string
   env: string
@@ -41,6 +43,7 @@ export function CommandPalette({
   open,
   onOpenChange,
   appsByMount,
+  sharedByMount = [],
   transitMounts,
   pkiMounts,
   dbMounts,
@@ -65,19 +68,53 @@ export function CommandPalette({
     return items
   }, [appsByMount])
 
+  const flatShared = useMemo(() => {
+    const items: Array<{ mount: string; bundle: string }> = []
+    for (const group of sharedByMount) {
+      for (const bundle of group.bundles) {
+        items.push({ mount: group.mount, bundle })
+      }
+    }
+    return items
+  }, [sharedByMount])
+
+  const allWorkspaces = useMemo(
+    () => [
+      ...flatApps.map((a) => ({
+        kind: 'app' as const,
+        mount: a.mount,
+        name: a.app,
+        kvPath: a.app,
+      })),
+      ...flatShared.map((s) => ({
+        kind: 'shared' as const,
+        mount: s.mount,
+        name: s.bundle,
+        kvPath: `shared/${s.bundle}`,
+      })),
+    ],
+    [flatApps, flatShared],
+  )
+
   // Secrets are indexed lazily, only while the palette is open. The shell has
   // already cached each mount root; env lists and secret reads populate the
   // query cache, so reopening the palette is instant.
   const envListQueries = useQueries({
-    queries: flatApps.map((a) => ({
-      ...baoQueries.kvList(client, a.mount, a.app),
+    queries: allWorkspaces.map((w) => ({
+      ...baoQueries.kvList(client, w.mount, w.kvPath),
       enabled: open,
     })),
   })
 
-  const secretTargets = flatApps.flatMap((a, i) => {
+  const secretTargets = allWorkspaces.flatMap((w, i) => {
     const envs = (envListQueries[i]?.data ?? []).filter((e) => !e.endsWith('/') && Boolean(e))
-    return envs.map((env) => ({ mount: a.mount, app: a.app, env, path: `${a.app}/${env}` }))
+    return envs.map((env) => ({
+      kind: w.kind,
+      mount: w.mount,
+      app: w.name,
+      env,
+      path: `${w.kvPath}/${env}`,
+    }))
   })
 
   const envSecretQueries = useQueries({
@@ -149,26 +186,56 @@ export function CommandPalette({
             </CommandGroup>
           ) : null}
 
+          {flatShared.length > 0 ? (
+            <CommandGroup heading="Shared bundles">
+              {flatShared.map(({ mount, bundle }) => (
+                <CommandItem
+                  key={`${mount}/shared/${bundle}`}
+                  value={`shared bundle ${bundle} ${mount}`}
+                  onSelect={() =>
+                    runAndClose(
+                      () =>
+                        void navigate({
+                          to: '/shared/$mount/$bundle',
+                          params: { mount, bundle },
+                        }),
+                    )
+                  }
+                >
+                  <span className="truncate font-mono">{bundle}</span>
+                  <span className="shrink-0 font-mono text-xs text-fg-subtle">{mount}/shared/</span>
+                </CommandItem>
+              ))}
+            </CommandGroup>
+          ) : null}
+
           {secretItems.length > 0 ? (
             <CommandGroup heading="Secrets">
               {secretItems.slice(0, 300).map((item) => (
                 <CommandItem
                   key={`${item.mount}/${item.path}:${item.key}`}
-                  value={`secret key ${item.key} ${item.app} ${item.env} ${item.mount}`}
+                  value={`secret key ${item.kind} ${item.key} ${item.app} ${item.env} ${item.mount}`}
                   onSelect={() =>
-                    runAndClose(
-                      () =>
+                    runAndClose(() => {
+                      if (item.kind === 'shared') {
                         void navigate({
-                          to: '/kv/$mount/browse',
-                          params: { mount: item.mount },
-                          search: { path: item.app, secret: item.env },
-                        }),
-                    )
+                          to: '/shared/$mount/$bundle',
+                          params: { mount: item.mount, bundle: item.app },
+                          search: { q: item.key },
+                        })
+                      } else {
+                        void navigate({
+                          to: '/apps/$mount/$app',
+                          params: { mount: item.mount, app: item.app },
+                          search: { q: item.key },
+                        })
+                      }
+                    })
                   }
                 >
                   <span className="truncate font-mono">{item.key}</span>
-                  <span className="max-w-44 shrink-0 truncate text-xs text-fg-subtle">
-                    {item.app} · {item.env}
+                  <span className="max-w-48 shrink-0 truncate text-xs text-fg-subtle">
+                    {item.kind === 'shared' ? `shared/${item.app}` : item.app} · {item.env}
                   </span>
                 </CommandItem>
               ))}

@@ -81,38 +81,47 @@ export function SharePopover({
   }
 
   if (result) {
+    const shareUrl = `${baseUrl}/unwrap#token=${encodeURIComponent(result.token)}`
     const curl = `curl -sS -X POST -H "X-Vault-Token: ${result.token}" ${baseUrl}/v1/sys/wrapping/unwrap`
     return (
       <div className="w-[min(92vw,440px)] space-y-3">
         <p className="text-sm text-fg">
           Share created for {selectedKeys.length} {selectedKeys.length === 1 ? 'key' : 'keys'} from{' '}
-          <span className="font-mono">{buildEnvSubPath(app, env)}</span>. The token works once and
-          expires after <span className="font-mono">{ttl}</span>.
+          <span className="font-mono">{buildEnvSubPath(app, env)}</span>. Works once and expires
+          after <span className="font-mono">{ttl}</span>.
         </p>
         <div className="space-y-1.5">
-          <Label>Wrapping token</Label>
+          <Label>One-time browser link</Label>
           <div className="flex items-center gap-1.5">
             <code className="min-w-0 flex-1 truncate rounded-md border border-hairline bg-surface px-2 py-1.5 font-mono text-xs text-fg">
-              {result.token}
+              {shareUrl}
             </code>
             <Button
               variant="secondary"
-              size="icon"
-              onClick={() => void copyText(result.token)}
-              aria-label="Copy token"
+              size="sm"
+              onClick={() => void copyText(shareUrl)}
+              aria-label="Copy share link"
             >
-              {copied ? <Check /> : <Copy />}
+              {copied ? <Check /> : <Copy />} Copy link
             </Button>
           </div>
+          <p className="text-2xs text-fg-subtle">
+            Token stays in the URL hash fragment so it is never sent in server logs.
+          </p>
         </div>
         <div className="space-y-1.5">
-          <Label>Unwrap</Label>
+          <Label>CLI unwrap</Label>
           <pre className="overflow-x-auto rounded-md border border-hairline bg-surface p-2 font-mono text-2xs whitespace-pre">
             {curl}
           </pre>
-          <Button variant="secondary" size="sm" onClick={() => void copyText(curl)}>
-            <Copy /> Copy curl
-          </Button>
+          <div className="flex items-center gap-2">
+            <Button variant="ghost" size="xs" onClick={() => void copyText(curl)}>
+              <Copy /> Copy curl
+            </Button>
+            <Button variant="ghost" size="xs" onClick={() => void copyText(result.token)}>
+              <Copy /> Copy token
+            </Button>
+          </div>
         </div>
         <div className="flex justify-end">
           <Button size="sm" onClick={onClose}>

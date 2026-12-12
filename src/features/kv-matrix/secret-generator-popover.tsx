@@ -39,7 +39,7 @@ export interface SecretGeneratorPopoverProps {
 const UPPERCASE_CHARS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'
 const LOWERCASE_CHARS = 'abcdefghijklmnopqrstuvwxyz'
 const DIGIT_CHARS = '0123456789'
-const SYMBOL_CHARS = '!@#$%^&*()-_=+[]{}|;:,.<>?'
+export const SYMBOL_CHARS = '!@#$%^&*()-_=+[]{}|;:,.<>?'
 const ALPHANUMERIC_CHARS = `${UPPERCASE_CHARS}${LOWERCASE_CHARS}${DIGIT_CHARS}`
 
 const MIN_PASSWORD_LENGTH = 12

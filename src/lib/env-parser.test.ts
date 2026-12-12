@@ -2,6 +2,7 @@ import { describe, expect, test } from 'bun:test'
 import {
   detectAndParseSecrets,
   diffSecretImport,
+  expandEnvReferences,
   parseDotEnv,
   parseJsonSecrets,
   serializeSecrets,
@@ -396,6 +397,41 @@ describe('serializeSecrets', () => {
     )
     expect(dotenv).toContain('GOOD=1')
     expect(dotenv).toContain('# skipped invalid dotenv key:')
+  })
+
+  test('emits # description comments in dotenv and shell exports when provided', () => {
+    const dotenv = serializeSecrets(
+      { DATABASE_URL: 'postgres://localhost/db', PORT: '3000' },
+      'dotenv',
+      { comments: { DATABASE_URL: 'Primary Postgres DSN' } },
+    )
+    expect(dotenv).toBe('# Primary Postgres DSN\nDATABASE_URL=postgres://localhost/db\nPORT=3000')
+
+    const shell = serializeSecrets({ API_KEY: 'abc' }, 'shell', {
+      comments: { API_KEY: 'Service API key' },
+    })
+    expect(shell).toBe("# Service API key\nexport API_KEY='abc'")
+  })
+})
+
+describe('expandEnvReferences', () => {
+  test('expands file references, default fallbacks, existing env fallbacks, and guards cycles', () => {
+    const res = expandEnvReferences(
+      {
+        HOST: 'db.internal',
+        URL: 'postgres://${USER}@${HOST}:${PORT:-5432}/${DB_NAME}',
+        A: '${B}',
+        B: '${A}',
+        MISSING: '${DOES_NOT_EXIST}',
+      },
+      { USER: 'app_svc', DB_NAME: 'payments' },
+    )
+
+    expect(res.entries['URL']).toBe('postgres://app_svc@db.internal:5432/payments')
+    expect(res.expandedKeys).toContain('URL')
+    expect(res.entries['MISSING']).toBe('${DOES_NOT_EXIST}')
+    expect(res.unresolved.some((u) => u.key === 'MISSING' && u.ref === 'DOES_NOT_EXIST')).toBe(true)
+    expect(res.unresolved.some((u) => u.key === 'A' || u.key === 'B')).toBe(true)
   })
 })
 

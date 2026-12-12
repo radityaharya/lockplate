@@ -52,7 +52,7 @@ describe('parseCustomMetadata & serializeCustomMetadata', () => {
   test('handles null or undefined raw metadata gracefully', () => {
     const fromNull = parseCustomMetadata(null)
     expect(fromNull).toEqual({
-      app: { owner: '', description: '', tags: [] },
+      app: { owner: '', description: '', tags: [], shared: [] },
       keys: {},
       unmanaged: {},
       totalKeys: 0,
@@ -70,6 +70,7 @@ describe('parseCustomMetadata & serializeCustomMetadata', () => {
       'ui.owner': 'payments-platform',
       'ui.desc': 'Core Stripe & ledger settlement service',
       'ui.tags': 'pci, billing, tier-1',
+      'ui.shared': 'dwh, infra',
       'ui.m.FEATURE_FLAGS': JSON.stringify({
         d: 'Rollout switches JSON',
         t: ['flags', 'rollout'],
@@ -90,6 +91,7 @@ describe('parseCustomMetadata & serializeCustomMetadata', () => {
       owner: 'payments-platform',
       description: 'Core Stripe & ledger settlement service',
       tags: ['pci', 'billing', 'tier-1'],
+      shared: ['dwh', 'infra'],
     })
     expect(parsed.keys['FEATURE_FLAGS']).toEqual({
       description: 'Rollout switches JSON',
@@ -106,7 +108,7 @@ describe('parseCustomMetadata & serializeCustomMetadata', () => {
       'terraform.managed': 'true',
       'team.cost_center': 'CC-4021',
     })
-    expect(parsed.totalKeys).toBe(8)
+    expect(parsed.totalKeys).toBe(9)
     expect(parsed.oversizedKeys).toEqual([])
 
     const serialized = serializeCustomMetadata({
@@ -115,7 +117,8 @@ describe('parseCustomMetadata & serializeCustomMetadata', () => {
       unmanaged: parsed.unmanaged,
     })
 
-    expect(serialized.totalKeys).toBe(8)
+    expect(serialized.totalKeys).toBe(9)
+    expect(serialized.customMetadata['ui.shared']).toBe('dwh,infra')
     expect(serialized.maxKeys).toBe(OPENBAO_MAX_METADATA_KEYS)
     expect(serialized.exceedsKeyLimit).toBe(false)
     expect(serialized.oversizedKeys).toEqual([])

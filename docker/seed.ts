@@ -224,6 +224,7 @@ async function seedKvApps(): Promise<void> {
     {
       'ui.owner': 'payments-platform',
       'ui.tags': 'pci,billing,tier-1',
+      'ui.shared': 'dwh',
     },
   )
 
@@ -260,6 +261,7 @@ async function seedKvApps(): Promise<void> {
     {
       'ui.owner': 'payments-platform',
       'ui.tags': 'pci,billing,tier-1,soc2',
+      'ui.shared': 'dwh',
     },
   )
 
@@ -445,7 +447,65 @@ async function seedKvApps(): Promise<void> {
         DRY_RUN: 'false',
       },
     ],
-    { 'ui.owner': 'data-eng', 'ui.tags': 'etl,kafka,warehouse' },
+    { 'ui.owner': 'data-eng', 'ui.tags': 'etl,kafka,warehouse', 'ui.shared': 'dwh' },
+  )
+
+  // 5. Shared multi-env bundle: shared/dwh (consumed by payments-api & data-pipeline)
+  await writeKvSecretVersions(
+    'secret',
+    'shared/dwh',
+    'development',
+    [
+      {
+        DWH_HOST: 'dwh-dev.internal.local',
+        DWH_PORT: '5432',
+        DWH_DATABASE: 'analytics_dev',
+        DWH_USER: 'dwh_dev_reader',
+        DWH_PASSWORD: 'dwh_dev_password_local_01',
+        DWH_SSL_MODE: 'disable',
+      },
+    ],
+    {
+      'ui.owner': 'data-eng',
+      'ui.desc': 'Shared data warehouse credentials inherited across services',
+      'ui.tags': 'shared,dwh,warehouse',
+      'ui.m.DWH_HOST': JSON.stringify({ d: 'Primary warehouse hostname', t: ['dwh'] }),
+      'ui.m.DWH_PASSWORD': JSON.stringify({ d: 'Rotated quarterly by data-eng', t: ['dwh'] }),
+    },
+  )
+
+  await writeKvSecretVersions(
+    'secret',
+    'shared/dwh',
+    'staging',
+    [
+      {
+        DWH_HOST: 'dwh-stg.internal.local',
+        DWH_PORT: '5432',
+        DWH_DATABASE: 'analytics_stg',
+        DWH_USER: 'dwh_stg_svc',
+        DWH_PASSWORD: 'dwh_stg_92f8a1c3d4e5f6a7b8c9',
+        DWH_SSL_MODE: 'require',
+      },
+    ],
+    { 'ui.owner': 'data-eng', 'ui.tags': 'shared,dwh' },
+  )
+
+  await writeKvSecretVersions(
+    'secret',
+    'shared/dwh',
+    'production',
+    [
+      {
+        DWH_HOST: 'dwh-prod.internal.local',
+        DWH_PORT: '5432',
+        DWH_DATABASE: 'analytics_prod',
+        DWH_USER: 'dwh_prod_svc',
+        DWH_PASSWORD: 'dwh_prod_71c9e4b2a8f603d5e9a1',
+        DWH_SSL_MODE: 'verify-full',
+      },
+    ],
+    { 'ui.owner': 'data-eng', 'ui.tags': 'shared,dwh,tier-1' },
   )
 
   // Also seed a non-app nested folder so the generic KV Browser shows rich hierarchy
@@ -675,6 +735,18 @@ path "secret/metadata/+/staging" {
   capabilities = ["create", "read", "update", "delete", "list"]
 }
 path "secret/data/+/production" {
+  capabilities = ["read"]
+}
+path "secret/metadata/shared/*" {
+  capabilities = ["list", "read"]
+}
+path "secret/data/shared/+/development" {
+  capabilities = ["read"]
+}
+path "secret/data/shared/+/staging" {
+  capabilities = ["read"]
+}
+path "secret/data/shared/+/production" {
   capabilities = ["read"]
 }
 path "transit/encrypt/app-pii" {

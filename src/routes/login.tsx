@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react'
 import { useForm } from '@tanstack/react-form'
 import { useQuery } from '@tanstack/react-query'
-import { createFileRoute, redirect, useRouter } from '@tanstack/react-router'
+import { createFileRoute, Link, redirect, useRouter } from '@tanstack/react-router'
 import { Eye, EyeOff, ExternalLink } from 'lucide-react'
 import { toast } from 'sonner'
 import { z } from 'zod'
@@ -39,6 +39,20 @@ const userpassLoginSchema = z.object({
 const oidcLoginSchema = z.object({
   mount: z.string().min(1, 'OIDC mount is required'),
   role: z.string(),
+  namespace: z.string(),
+})
+
+const ldapLoginSchema = z.object({
+  mount: z.string().min(1, 'LDAP mount is required'),
+  username: z.string().trim().min(1, 'Username is required'),
+  password: z.string().min(1, 'Password is required'),
+  namespace: z.string(),
+})
+
+const approleLoginSchema = z.object({
+  mount: z.string().min(1, 'AppRole mount is required'),
+  roleId: z.string().trim().min(1, 'Role ID is required'),
+  secretId: z.string(),
   namespace: z.string(),
 })
 
@@ -162,6 +176,67 @@ function LoginPage() {
     },
   })
 
+  const ldapForm = useForm({
+    defaultValues: {
+      mount: 'ldap',
+      username: '',
+      password: '',
+      namespace: '',
+    },
+    validators: {
+      onSubmit: ldapLoginSchema,
+    },
+    onSubmit: async ({ value }) => {
+      setAuthError(null)
+      const namespace = value.namespace.trim() || undefined
+      const username = value.username.trim()
+      const client = new OpenBaoClient({ namespace })
+      try {
+        const auth = await client.loginLdap({
+          mount: value.mount.trim() || 'ldap',
+          username,
+          password: value.password,
+        })
+        setAuthSession({ token: auth.client_token, namespace })
+        toast.success(`Signed in as ${username}`)
+        const safeDest = sanitizeRedirectPath(redirectTo, '/')
+        void router.navigate({ href: safeDest, replace: true })
+      } catch (err) {
+        setAuthError(errorMessage(err, 'Unable to authenticate with LDAP'))
+      }
+    },
+  })
+
+  const approleForm = useForm({
+    defaultValues: {
+      mount: 'approle',
+      roleId: '',
+      secretId: '',
+      namespace: '',
+    },
+    validators: {
+      onSubmit: approleLoginSchema,
+    },
+    onSubmit: async ({ value }) => {
+      setAuthError(null)
+      const namespace = value.namespace.trim() || undefined
+      const client = new OpenBaoClient({ namespace })
+      try {
+        const auth = await client.loginAppRole({
+          mount: value.mount.trim() || 'approle',
+          roleId: value.roleId.trim(),
+          secretId: value.secretId.trim() || undefined,
+        })
+        setAuthSession({ token: auth.client_token, namespace })
+        toast.success('Signed in via AppRole')
+        const safeDest = sanitizeRedirectPath(redirectTo, '/')
+        void router.navigate({ href: safeDest, replace: true })
+      } catch (err) {
+        setAuthError(errorMessage(err, 'Unable to authenticate with AppRole'))
+      }
+    },
+  })
+
   const health = healthQuery.data
   const serverLabel = healthQuery.isPending
     ? 'Checking server…'
@@ -203,10 +278,22 @@ function LoginPage() {
           onValueChange={() => setAuthError(null)}
           className="mt-6 flex flex-col"
         >
-          <TabsList className="grid w-full grid-cols-3">
-            <TabsTrigger value="oidc">SSO</TabsTrigger>
-            <TabsTrigger value="token">Token</TabsTrigger>
-            <TabsTrigger value="userpass">Username</TabsTrigger>
+          <TabsList className="grid w-full grid-cols-5">
+            <TabsTrigger value="oidc" className="px-1.5 text-xs">
+              SSO
+            </TabsTrigger>
+            <TabsTrigger value="token" className="px-1.5 text-xs">
+              Token
+            </TabsTrigger>
+            <TabsTrigger value="userpass" className="px-1.5 text-xs">
+              User
+            </TabsTrigger>
+            <TabsTrigger value="ldap" className="px-1.5 text-xs">
+              LDAP
+            </TabsTrigger>
+            <TabsTrigger value="approle" className="px-1.5 text-xs">
+              AppRole
+            </TabsTrigger>
           </TabsList>
 
           <TabsContent value="token" className="mt-4">
@@ -524,6 +611,216 @@ function LoginPage() {
               </oidcForm.Subscribe>
             </form>
           </TabsContent>
+
+          <TabsContent value="ldap" className="mt-4">
+            <form
+              onSubmit={(e) => {
+                e.preventDefault()
+                e.stopPropagation()
+                void ldapForm.handleSubmit()
+              }}
+              className="flex flex-col gap-4"
+            >
+              <ldapForm.Field
+                name="username"
+                validators={{ onChange: ldapLoginSchema.shape.username }}
+              >
+                {(field) => {
+                  const err = field.state.meta.errors[0]
+                  return (
+                    <div className="flex flex-col gap-1.5">
+                      <Label htmlFor="ldap-username">LDAP username</Label>
+                      <Input
+                        id="ldap-username"
+                        value={field.state.value}
+                        onBlur={field.handleBlur}
+                        onChange={(e) => field.handleChange(e.target.value)}
+                        placeholder="jdoe"
+                        className="font-mono"
+                        autoComplete="username"
+                        aria-invalid={field.state.meta.isTouched && Boolean(err) ? true : undefined}
+                      />
+                      {field.state.meta.isTouched && err ? (
+                        <p className="text-xs text-danger">{formatFormError(err)}</p>
+                      ) : null}
+                    </div>
+                  )
+                }}
+              </ldapForm.Field>
+
+              <ldapForm.Field
+                name="password"
+                validators={{ onChange: ldapLoginSchema.shape.password }}
+              >
+                {(field) => {
+                  const err = field.state.meta.errors[0]
+                  return (
+                    <div className="flex flex-col gap-1.5">
+                      <Label htmlFor="ldap-password">Password</Label>
+                      <Input
+                        id="ldap-password"
+                        type={showPassword ? 'text' : 'password'}
+                        value={field.state.value}
+                        onBlur={field.handleBlur}
+                        onChange={(e) => field.handleChange(e.target.value)}
+                        placeholder="••••••••"
+                        className="font-mono"
+                        autoComplete="current-password"
+                        aria-invalid={field.state.meta.isTouched && Boolean(err) ? true : undefined}
+                      />
+                      {field.state.meta.isTouched && err ? (
+                        <p className="text-xs text-danger">{formatFormError(err)}</p>
+                      ) : null}
+                    </div>
+                  )
+                }}
+              </ldapForm.Field>
+
+              <div className="grid grid-cols-2 gap-3">
+                <ldapForm.Field name="mount">
+                  {(field) => (
+                    <div className="flex flex-col gap-1.5">
+                      <Label htmlFor="ldap-mount">Mount</Label>
+                      <Input
+                        id="ldap-mount"
+                        value={field.state.value}
+                        onBlur={field.handleBlur}
+                        onChange={(e) => field.handleChange(e.target.value)}
+                        placeholder="ldap"
+                        className="font-mono"
+                      />
+                    </div>
+                  )}
+                </ldapForm.Field>
+                <ldapForm.Field name="namespace">
+                  {(field) => (
+                    <div className="flex flex-col gap-1.5">
+                      <Label htmlFor="ldap-ns">
+                        Namespace <span className="text-fg-subtle">(optional)</span>
+                      </Label>
+                      <Input
+                        id="ldap-ns"
+                        value={field.state.value}
+                        onBlur={field.handleBlur}
+                        onChange={(e) => field.handleChange(e.target.value)}
+                        placeholder="admin"
+                        className="font-mono"
+                      />
+                    </div>
+                  )}
+                </ldapForm.Field>
+              </div>
+
+              <ldapForm.Subscribe selector={(s) => [s.isSubmitting]}>
+                {([isSubmitting]) => (
+                  <Button type="submit" className="w-full" disabled={isSubmitting}>
+                    {isSubmitting ? 'Signing in…' : 'Sign in with LDAP'}
+                  </Button>
+                )}
+              </ldapForm.Subscribe>
+            </form>
+          </TabsContent>
+
+          <TabsContent value="approle" className="mt-4">
+            <form
+              onSubmit={(e) => {
+                e.preventDefault()
+                e.stopPropagation()
+                void approleForm.handleSubmit()
+              }}
+              className="flex flex-col gap-4"
+            >
+              <approleForm.Field
+                name="roleId"
+                validators={{ onChange: approleLoginSchema.shape.roleId }}
+              >
+                {(field) => {
+                  const err = field.state.meta.errors[0]
+                  return (
+                    <div className="flex flex-col gap-1.5">
+                      <Label htmlFor="approle-role-id">Role ID</Label>
+                      <Input
+                        id="approle-role-id"
+                        value={field.state.value}
+                        onBlur={field.handleBlur}
+                        onChange={(e) => field.handleChange(e.target.value)}
+                        placeholder="db02de05-fa39-4855-059b-67221c5c2f63"
+                        className="font-mono"
+                        autoComplete="off"
+                        aria-invalid={field.state.meta.isTouched && Boolean(err) ? true : undefined}
+                      />
+                      {field.state.meta.isTouched && err ? (
+                        <p className="text-xs text-danger">{formatFormError(err)}</p>
+                      ) : null}
+                    </div>
+                  )
+                }}
+              </approleForm.Field>
+
+              <approleForm.Field name="secretId">
+                {(field) => (
+                  <div className="flex flex-col gap-1.5">
+                    <Label htmlFor="approle-secret-id">
+                      Secret ID <span className="text-fg-subtle">(optional)</span>
+                    </Label>
+                    <Input
+                      id="approle-secret-id"
+                      type="password"
+                      value={field.state.value}
+                      onBlur={field.handleBlur}
+                      onChange={(e) => field.handleChange(e.target.value)}
+                      placeholder="6a174c20-f6de-a53c-74d2-6018fcceff64"
+                      className="font-mono"
+                      autoComplete="off"
+                    />
+                  </div>
+                )}
+              </approleForm.Field>
+
+              <div className="grid grid-cols-2 gap-3">
+                <approleForm.Field name="mount">
+                  {(field) => (
+                    <div className="flex flex-col gap-1.5">
+                      <Label htmlFor="approle-mount">Mount</Label>
+                      <Input
+                        id="approle-mount"
+                        value={field.state.value}
+                        onBlur={field.handleBlur}
+                        onChange={(e) => field.handleChange(e.target.value)}
+                        placeholder="approle"
+                        className="font-mono"
+                      />
+                    </div>
+                  )}
+                </approleForm.Field>
+                <approleForm.Field name="namespace">
+                  {(field) => (
+                    <div className="flex flex-col gap-1.5">
+                      <Label htmlFor="approle-ns">
+                        Namespace <span className="text-fg-subtle">(optional)</span>
+                      </Label>
+                      <Input
+                        id="approle-ns"
+                        value={field.state.value}
+                        onBlur={field.handleBlur}
+                        onChange={(e) => field.handleChange(e.target.value)}
+                        placeholder="admin"
+                        className="font-mono"
+                      />
+                    </div>
+                  )}
+                </approleForm.Field>
+              </div>
+
+              <approleForm.Subscribe selector={(s) => [s.isSubmitting]}>
+                {([isSubmitting]) => (
+                  <Button type="submit" className="w-full" disabled={isSubmitting}>
+                    {isSubmitting ? 'Signing in…' : 'Sign in with AppRole'}
+                  </Button>
+                )}
+              </approleForm.Subscribe>
+            </form>
+          </TabsContent>
         </Tabs>
 
         {authError ? (
@@ -532,8 +829,12 @@ function LoginPage() {
           </p>
         ) : null}
 
-        <footer className="mt-10 flex items-center gap-2 text-xs text-fg-subtle">
+        <footer className="mt-10 flex flex-wrap items-center gap-2 text-xs text-fg-subtle">
           <span>{health?.version ? `OpenBao v${health.version}` : 'OpenBao'}</span>
+          <span aria-hidden>·</span>
+          <Link to="/unwrap" className="hover:text-fg-muted">
+            Unwrap share link
+          </Link>
           <span aria-hidden>·</span>
           <a
             href="/legacy-ui/"

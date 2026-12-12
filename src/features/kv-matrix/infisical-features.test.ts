@@ -3,7 +3,7 @@ import type { KvMetadata } from '@/lib/openbao/schemas'
 import { buildActivityTimeline } from './activity-drawer'
 import { analyzeMatrixHealth } from './health-scanner-drawer'
 import { buildMatrixRows } from './matrix-builder'
-import { estimateEntropyBits, generateCryptoSecret } from './secret-generator-popover'
+import { SYMBOL_CHARS, estimateEntropyBits, generateCryptoSecret } from './secret-generator-popover'
 
 describe('generateCryptoSecret & estimateEntropyBits', () => {
   test('generates 64 hex chars (256 bits) for hex32 preset', () => {
@@ -48,7 +48,7 @@ describe('generateCryptoSecret & estimateEntropyBits', () => {
     expect(/[A-Z]/.test(password)).toBe(true)
     expect(/[a-z]/.test(password)).toBe(true)
     expect(/[0-9]/.test(password)).toBe(true)
-    expect(/[!@#$%^&*\-_+=?]/.test(password)).toBe(true)
+    expect([...password].some((ch) => SYMBOL_CHARS.includes(ch))).toBe(true)
     expect(
       estimateEntropyBits({
         preset: 'password',

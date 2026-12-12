@@ -9,8 +9,10 @@ import {
   ExternalLink,
   FileLock2,
   FolderTree,
+  Globe,
   House,
   Keyboard,
+  Layers,
   LogOut,
   Menu,
   Moon,
@@ -24,13 +26,23 @@ import {
 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog'
+import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
+import { Input } from '@/components/ui/input'
 import { Kbd } from '@/components/ui/kbd'
+import { Label } from '@/components/ui/label'
 import {
   Select,
   SelectContent,
@@ -40,7 +52,14 @@ import {
 } from '@/components/ui/select'
 import { Skeleton } from '@/components/ui/skeleton'
 import { useTheme } from '@/components/theme-provider'
-import { clearAuthSession, useOpenBaoClient, useTokenLease } from '@/features/auth/auth-store'
+import {
+  clearAuthSession,
+  setAuthNamespace,
+  useAuthSession,
+  useOpenBaoClient,
+  useTokenLease,
+} from '@/features/auth/auth-store'
+import { toast } from 'sonner'
 import { baoQueries, categorizeMounts } from '@/lib/openbao/queries'
 import { cn, formatDuration } from '@/lib/utils'
 import { CommandPalette } from './command-palette'
@@ -82,6 +101,7 @@ export function BrandMark({ className }: { className?: string }) {
 }
 
 export function AppShell({ children }: { children: React.ReactNode }) {
+  const session = useAuthSession()
   const client = useOpenBaoClient()
   const queryClient = useQueryClient()
   const navigate = useNavigate()
@@ -95,9 +115,13 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const mobileOpen = mobileOpenAt === pathname
   const setMobileOpen = (open: boolean) => setMobileOpenAt(open ? pathname : null)
   const [appsOpen, setAppsOpen] = useState(true)
+  const [sharedOpen, setSharedOpen] = useState(true)
   const [commandOpen, setCommandOpen] = useState(false)
   const [shortcutsOpen, setShortcutsOpen] = useState(false)
   const [newAppOpen, setNewAppOpen] = useState(false)
+  const [newSharedOpen, setNewSharedOpen] = useState(false)
+  const [namespaceDialogOpen, setNamespaceDialogOpen] = useState(false)
+  const [namespaceDraft, setNamespaceDraft] = useState(session?.namespace ?? '')
   const [selectedKvMount, setSelectedKvMount] = useState<string | null>(null)
 
   const router = useRouter()
@@ -139,6 +163,10 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     queries: categorized.kvV2.map((m) => baoQueries.kvList(client, m.mount, '')),
   })
 
+  const kvSharedQueries = useQueries({
+    queries: categorized.kvV2.map((m) => baoQueries.kvList(client, m.mount, 'shared')),
+  })
+
   const appsByMount = useMemo(() => {
     return categorized.kvV2.map((m, idx) => {
       const keys = kvRootQueries[idx]?.data ?? []
@@ -151,10 +179,23 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     })
   }, [categorized.kvV2, kvRootQueries])
 
+  const sharedByMount = useMemo(() => {
+    return categorized.kvV2.map((m, idx) => {
+      const keys = kvSharedQueries[idx]?.data ?? []
+      const bundles = keys
+        .filter((k) => k.endsWith('/'))
+        .map((k) => k.slice(0, -1))
+        .filter(Boolean)
+        .sort((a, b) => a.localeCompare(b))
+      return { mount: m.mount, bundles }
+    })
+  }, [categorized.kvV2, kvSharedQueries])
+
   const activeMountIdx = categorized.kvV2.findIndex((m) => m.mount === activeKvMount)
   const appsLoading =
     mountsQuery.isPending || (activeMountIdx >= 0 && kvRootQueries[activeMountIdx]?.isPending)
   const activeMountApps = appsByMount.find((g) => g.mount === activeKvMount)?.apps ?? []
+  const activeMountShared = sharedByMount.find((g) => g.mount === activeKvMount)?.bundles ?? []
 
   useHotkey('Mod+K', (event) => {
     event.preventDefault()
@@ -340,6 +381,80 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             ) : null}
           </div>
 
+          {/* Shared bundles tree */}
+          <div className="mt-px">
+            {narrow ? (
+              <NavButton
+                icon={<Layers />}
+                label="Shared"
+                narrow
+                onClick={() => setCollapsed(false)}
+              />
+            ) : (
+              <div className="group/shared flex h-8 items-center rounded-md pr-1 hover:bg-surface-hover">
+                <button
+                  type="button"
+                  onClick={() => setSharedOpen((o) => !o)}
+                  aria-expanded={sharedOpen}
+                  className="flex h-full flex-1 cursor-pointer items-center gap-2.5 rounded-md px-2 text-sm text-fg-muted outline-none group-hover/shared:text-fg focus-visible:ring-2 focus-visible:ring-accent/40 [&_svg]:size-4"
+                >
+                  <Layers className="text-fg-subtle" />
+                  <span className="flex-1 text-left">Shared</span>
+                  <ChevronDown
+                    className={cn(
+                      'text-fg-subtle transition-transform duration-150',
+                      !sharedOpen && '-rotate-90',
+                    )}
+                  />
+                </button>
+                <Button
+                  size="icon-sm"
+                  variant="ghost"
+                  className="size-6 opacity-0 group-hover/shared:opacity-100 focus-visible:opacity-100"
+                  onClick={() => setNewSharedOpen(true)}
+                  aria-label="New shared bundle"
+                  title="New shared bundle"
+                >
+                  <Plus />
+                </Button>
+              </div>
+            )}
+
+            {!narrow && sharedOpen ? (
+              <div className="mt-px ml-4 flex flex-col gap-px border-l border-hairline pl-2">
+                {activeMountShared.length === 0 ? (
+                  <button
+                    type="button"
+                    onClick={() => setNewSharedOpen(true)}
+                    className="flex h-8 cursor-pointer items-center gap-2 rounded-md px-2 text-sm text-fg-subtle hover:bg-surface-hover hover:text-fg"
+                  >
+                    <Plus className="size-3.5" /> New shared bundle
+                  </button>
+                ) : (
+                  activeMountShared.map((bundle) => {
+                    const active = pathname.startsWith(`/shared/${activeKvMount}/${bundle}`)
+                    return (
+                      <Link
+                        key={bundle}
+                        to="/shared/$mount/$bundle"
+                        params={{ mount: activeKvMount, bundle }}
+                        className={cn(
+                          'flex h-8 items-center truncate rounded-md px-2 text-sm transition-colors outline-none focus-visible:ring-2 focus-visible:ring-accent/40',
+                          active
+                            ? 'bg-surface-hover font-medium text-fg'
+                            : 'text-fg-muted hover:bg-surface-hover hover:text-fg',
+                        )}
+                        aria-current={active ? 'page' : undefined}
+                      >
+                        {bundle}
+                      </Link>
+                    )
+                  })
+                )}
+              </div>
+            ) : null}
+          </div>
+
           {categorized.kvV2.map((m) => (
             <NavLink
               key={`browse-${m.mount}`}
@@ -470,6 +585,18 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                 Renew token
               </DropdownMenuItem>
             ) : null}
+            <DropdownMenuItem
+              onClick={() => {
+                setNamespaceDraft(session?.namespace ?? '')
+                setNamespaceDialogOpen(true)
+              }}
+            >
+              <Globe />
+              <span className="flex-1">Namespace</span>
+              <span className="max-w-24 truncate font-mono text-2xs text-fg-subtle">
+                {session?.namespace || 'root'}
+              </span>
+            </DropdownMenuItem>
             <DropdownMenuItem onClick={toggleTheme}>
               {theme === 'dark' ? <Sun /> : <Moon />}
               {theme === 'dark' ? 'Light theme' : 'Dark theme'}
@@ -555,6 +682,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         open={commandOpen}
         onOpenChange={setCommandOpen}
         appsByMount={appsByMount}
+        sharedByMount={sharedByMount}
         transitMounts={categorized.transit}
         pkiMounts={categorized.pki}
         dbMounts={categorized.database}
@@ -572,6 +700,60 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         defaultMount={activeKvMount}
         existingApps={(m) => appsByMount.find((g) => g.mount === m)?.apps ?? []}
       />
+
+      <NewApplicationDialog
+        open={newSharedOpen}
+        onOpenChange={setNewSharedOpen}
+        kind="shared"
+        mounts={categorized.kvV2.map((m) => m.mount)}
+        defaultMount={activeKvMount}
+        existingApps={(m) => sharedByMount.find((g) => g.mount === m)?.bundles ?? []}
+      />
+
+      <Dialog open={namespaceDialogOpen} onOpenChange={setNamespaceDialogOpen}>
+        <DialogContent className="max-w-sm">
+          <DialogHeader>
+            <DialogTitle>Switch namespace</DialogTitle>
+            <DialogDescription>
+              Sends <code className="font-mono text-fg">X-Vault-Namespace</code> on every request
+              without signing out. Leave blank for the root namespace.
+            </DialogDescription>
+          </DialogHeader>
+          <form
+            onSubmit={(e) => {
+              e.preventDefault()
+              const nextNs = namespaceDraft.trim() || undefined
+              setAuthNamespace(nextNs, queryClient)
+              setNamespaceDialogOpen(false)
+              toast.success(
+                nextNs ? `Switched namespace to ${nextNs}` : 'Switched to root namespace',
+              )
+              void navigate({ to: '/' })
+            }}
+            className="space-y-4"
+          >
+            <div className="space-y-1.5">
+              <Label htmlFor="switch-namespace-input">Namespace path</Label>
+              <Input
+                id="switch-namespace-input"
+                value={namespaceDraft}
+                onChange={(e) => setNamespaceDraft(e.target.value)}
+                placeholder="admin/engineering"
+                className="font-mono"
+                autoFocus
+              />
+            </div>
+            <DialogFooter>
+              <Button variant="ghost" size="sm" onClick={() => setNamespaceDialogOpen(false)}>
+                Cancel
+              </Button>
+              <Button type="submit" size="sm">
+                Apply namespace
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
     </div>
   )
 }

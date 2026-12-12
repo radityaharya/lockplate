@@ -31,6 +31,12 @@ export interface SecretCellState {
   isDeleted: boolean
   exists: boolean
   version: number
+  /** Bundle name (e.g. `dwh`) when this cell's effective value is virtually inherited from `shared/<bundle>/<env>`. */
+  inheritedFrom?: string
+  /** Underlying value from a linked shared bundle in this environment, if any. */
+  sharedValue?: string
+  /** True when a local app value is overriding a linked shared bundle value in this environment. */
+  isOverridden?: boolean
 }
 
 export type MatrixDiffStatus = 'synced' | 'differs' | 'missing'
@@ -42,6 +48,10 @@ export interface SecretMatrixRow {
   description: string
   tags: string[]
   valueType: SecretValueType
+  /** Primary linked shared bundle that defines this key, if any. */
+  sharedBundle?: string
+  /** True when this key has no local app values in any environment and is purely inherited. */
+  isInheritedOnly?: boolean
 }
 
 export interface StagedChangesSummary {
@@ -133,6 +143,7 @@ export function extractAppMetadata(
   let owner = ''
   let description = ''
   const tagSet = new Set<string>()
+  const sharedSet = new Set<string>()
 
   for (const env of environments) {
     const parsed = parseCustomMetadata(metadataByEnv[env]?.custom_metadata)
@@ -141,13 +152,23 @@ export function extractAppMetadata(
     for (const tag of parsed.app.tags) {
       tagSet.add(tag)
     }
+    for (const bundle of parsed.app.shared ?? []) {
+      sharedSet.add(bundle)
+    }
   }
 
   return {
     owner,
     description,
     tags: [...tagSet],
+    shared: [...sharedSet],
   }
+}
+
+export interface SharedCellEntry {
+  bundle: string
+  value: string
+  description?: string
 }
 
 export interface BuildMatrixRowsParams {
@@ -156,13 +177,23 @@ export interface BuildMatrixRowsParams {
   versionsByEnv: Record<string, number>
   metadataByEnv?: Record<string, KvMetadata | null | undefined>
   staged: StagedChanges
+  /** Optional virtually inherited shared secrets keyed by `env -> key -> { bundle, value }`. */
+  sharedByEnv?: Record<string, Record<string, SharedCellEntry>>
 }
 
 export function buildMatrixRows(params: BuildMatrixRowsParams): SecretMatrixRow[] {
-  const { environments, secretsByEnv, versionsByEnv, metadataByEnv = {}, staged } = params
+  const {
+    environments,
+    secretsByEnv,
+    versionsByEnv,
+    metadataByEnv = {},
+    staged,
+    sharedByEnv = {},
+  } = params
 
   const allKeys = new Set<string>()
   const keyMetaMap: Record<string, KeyUiMetadata> = {}
+  const sharedKeyMeta = new Map<string, { bundle: string; description?: string }>()
 
   for (const env of environments) {
     const secrets = secretsByEnv[env]
@@ -176,6 +207,16 @@ export function buildMatrixRows(params: BuildMatrixRowsParams): SecretMatrixRow[
     if (envStaged) {
       for (const key of Object.keys(envStaged)) {
         allKeys.add(key)
+      }
+    }
+
+    const envShared = sharedByEnv[env]
+    if (envShared) {
+      for (const [key, entry] of Object.entries(envShared)) {
+        allKeys.add(key)
+        if (!sharedKeyMeta.has(key)) {
+          sharedKeyMeta.set(key, { bundle: entry.bundle, description: entry.description })
+        }
       }
     }
 
@@ -211,24 +252,43 @@ export function buildMatrixRows(params: BuildMatrixRowsParams): SecretMatrixRow[
     let presentCount = 0
     const distinctValues = new Set<string>()
     let sampleValue: string | undefined
+    let hasAnyLocal = false
+    const rowSharedInfo = sharedKeyMeta.get(key)
 
     for (const env of environments) {
       const rawValue = secretsByEnv[env]?.[key]
+      const sharedEntry = sharedByEnv[env]?.[key]
       const envStaged = staged[env]
       const hasStaged =
         envStaged !== undefined && Object.prototype.hasOwnProperty.call(envStaged, key)
       const stagedValue = hasStaged ? envStaged[key] : undefined
 
+      if (rawValue !== undefined || (stagedValue !== undefined && stagedValue !== null)) {
+        hasAnyLocal = true
+      }
+
       const isDeleted = stagedValue === null
       const effectiveValue = isDeleted
-        ? undefined
+        ? sharedEntry?.value
         : stagedValue !== undefined
           ? stagedValue
-          : rawValue
+          : rawValue !== undefined
+            ? rawValue
+            : sharedEntry?.value
       const isDirty = isDeleted
         ? rawValue !== undefined
         : stagedValue !== undefined && stagedValue !== rawValue
       const exists = effectiveValue !== undefined
+      const inheritedFrom =
+        !isDirty && rawValue === undefined && sharedEntry !== undefined
+          ? sharedEntry.bundle
+          : isDeleted && sharedEntry !== undefined
+            ? sharedEntry.bundle
+            : undefined
+      const isOverridden =
+        sharedEntry !== undefined &&
+        ((!isDeleted && rawValue !== undefined) ||
+          (stagedValue !== undefined && stagedValue !== null))
 
       if (exists) {
         presentCount += 1
@@ -246,9 +306,12 @@ export function buildMatrixRows(params: BuildMatrixRowsParams): SecretMatrixRow[
         stagedValue,
         effectiveValue,
         isDirty,
-        isDeleted,
+        isDeleted: isDeleted && sharedEntry === undefined,
         exists,
         version: versionsByEnv[env] ?? 0,
+        inheritedFrom,
+        sharedValue: sharedEntry?.value,
+        isOverridden,
       }
     }
 
@@ -271,9 +334,11 @@ export function buildMatrixRows(params: BuildMatrixRowsParams): SecretMatrixRow[
       key,
       cells,
       diffStatus,
-      description: meta?.description ?? '',
+      description: meta?.description || rowSharedInfo?.description || '',
       tags: meta?.tags ?? [],
       valueType,
+      sharedBundle: rowSharedInfo?.bundle,
+      isInheritedOnly: Boolean(rowSharedInfo) && !hasAnyLocal,
     })
   }
 

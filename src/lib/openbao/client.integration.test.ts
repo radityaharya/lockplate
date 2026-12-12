@@ -276,8 +276,36 @@ describe('OpenBaoClient live integration', () => {
     try {
       const self = await userClient.lookupSelf()
       expect(self.policies).toContain('developer-standard')
+
+      // Verify developer-standard can read shared/dwh across environments and prod payments-api
+      const sharedDwh = await userClient.readKvSecret('secret', 'shared/dwh/production')
+      expect(sharedDwh?.data?.['DWH_HOST']).toBe('dwh-prod.internal.local')
     } finally {
       await userClient.revokeSelf()
     }
+  })
+
+  test('wrapSecret() -> lookupWrappedToken() -> unwrapSecret() round-trips once and consumes token', async () => {
+    const wrapped = await rootClient.wrapSecret({
+      data: { SHARE_KEY: 'one-time-value-123' },
+      ttl: '5m',
+    })
+    expect(wrapped.token.length).toBeGreaterThan(0)
+
+    const anonClient = new OpenBaoClient({ baseUrl: BAO_URL })
+    const info = await anonClient.lookupWrappedToken(wrapped.token)
+    expect(info.creationTtl).toBeGreaterThan(0)
+
+    const payload = await anonClient.unwrapSecret(wrapped.token)
+    expect(payload).toEqual({ SHARE_KEY: 'one-time-value-123' })
+
+    // Second unwrap must fail because token is single-use
+    let failedSecondUnwrap = false
+    try {
+      await anonClient.unwrapSecret(wrapped.token)
+    } catch (err) {
+      failedSecondUnwrap = err instanceof OpenBaoError
+    }
+    expect(failedSecondUnwrap).toBe(true)
   })
 })

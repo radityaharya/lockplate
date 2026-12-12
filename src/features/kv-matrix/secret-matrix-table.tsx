@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties }
 import { useHotkey } from '@tanstack/react-hotkeys'
 import { useDebouncedValue } from '@tanstack/react-pacer'
 import { useQueries, useQuery, useQueryClient } from '@tanstack/react-query'
-import { useNavigate } from '@tanstack/react-router'
+import { useBlocker, useNavigate } from '@tanstack/react-router'
 import { useVirtualizer } from '@tanstack/react-virtual'
 import {
   ArrowDown,
@@ -18,6 +18,8 @@ import {
   EyeOff,
   Folder,
   History,
+  Layers,
+  Link2,
   Lock,
   Maximize2,
   MoreHorizontal,
@@ -76,9 +78,11 @@ import {
   envRuleClass,
 } from '@/components/layout/page'
 import { useOpenBaoClient } from '@/features/auth/auth-store'
+import { EnvExportMenu } from '@/features/env-io/env-export-menu'
 import { EnvImportDialog } from '@/features/env-io/env-import-dialog'
 import { serializeSecrets, type ExportFormat } from '@/lib/env-parser'
 import { OpenBaoError } from '@/lib/openbao/client'
+import { parseCustomMetadata } from '@/lib/openbao/metadata'
 import { baoQueries, baoQueryKeys } from '@/lib/openbao/queries'
 import type { KvMetadata } from '@/lib/openbao/schemas'
 import type { MatrixSearch, MatrixTab } from '@/lib/router-search'
@@ -102,18 +106,24 @@ import {
   type EnvCapabilities,
   type SecretCellState,
   type SecretMatrixRow,
+  type SharedCellEntry,
   type StagedChanges,
 } from './matrix-builder'
 import { RowDetailPanel } from './row-detail-panel'
 import { readEnvOrder } from './metadata-panel'
 import { SecretGeneratorPopover, generateCryptoSecret } from './secret-generator-popover'
 import { SettingsTab } from './settings-tab'
+import { SharedConsumersStrip, SharedLinksPopover } from './shared-links-popover'
 import { SharePopover } from './share-popover'
 import { StagedChangesDock } from './staged-changes-dock'
 
 export interface KvMatrixWorkspaceProps {
   mount: string
   app: string
+  /** Optional display label when `app` includes a prefix such as `shared/<bundle>`. */
+  displayName?: string
+  /** `'app'` (default) supports linking shared bundles; `'shared'` shows consuming apps. */
+  kind?: 'app' | 'shared'
   search: MatrixSearch
   onSearchChange: (updater: (prev: MatrixSearch) => MatrixSearch) => void
 }
@@ -151,7 +161,16 @@ type DisplayItem =
     }
   | { kind: 'key'; id: string; row: SecretMatrixRow }
 
-export function KvMatrixWorkspace({ mount, app, search, onSearchChange }: KvMatrixWorkspaceProps) {
+export function KvMatrixWorkspace({
+  mount,
+  app,
+  displayName,
+  kind = 'app',
+  search,
+  onSearchChange,
+}: KvMatrixWorkspaceProps) {
+  const isSharedWorkspace = kind === 'shared'
+  const titleLabel = displayName ?? app
   const client = useOpenBaoClient()
   const queryClient = useQueryClient()
   const navigate = useNavigate()
@@ -177,6 +196,7 @@ export function KvMatrixWorkspace({ mount, app, search, onSearchChange }: KvMatr
   const [selectedKeys, setSelectedKeys] = useState<Record<string, boolean>>({})
   const [hiddenEnvs, setHiddenEnvs] = useState<Record<string, boolean>>({})
   const [stagedOnly, setStagedOnly] = useState(false)
+  const [matchValues, setMatchValues] = useState(false)
   const [sortDesc, setSortDesc] = useState(false)
   const [histEnv, setHistEnv] = useState<string | undefined>(search.histEnv)
 
@@ -305,6 +325,74 @@ export function KvMatrixWorkspace({ mount, app, search, onSearchChange }: KvMatr
   )
   const visibleEnvs = orderedEnvs.filter((e) => !hiddenEnvs[e])
 
+  const appMetadata = useMemo(
+    () => extractAppMetadata(orderedEnvs, metadataByEnv),
+    [orderedEnvs, metadataByEnv],
+  )
+  const linkedSharedBundles = useMemo(
+    () => (isSharedWorkspace ? [] : (appMetadata.shared ?? [])),
+    [isSharedWorkspace, appMetadata.shared],
+  )
+
+  const sharedFetchTargets = useMemo(() => {
+    const out: Array<{ bundle: string; env: string; path: string }> = []
+    for (const bundle of linkedSharedBundles) {
+      for (const env of orderedEnvs) {
+        out.push({ bundle, env, path: buildEnvSubPath(`shared/${bundle}`, env) })
+      }
+    }
+    return out
+  }, [linkedSharedBundles, orderedEnvs])
+
+  const sharedSecretsCombined = useQueries({
+    queries: sharedFetchTargets.map((t) => ({
+      ...baoQueries.kvSecret(client, mount, t.path),
+      retry: false,
+    })),
+    combine: secretCombine,
+  })
+
+  const sharedMetaCombined = useQueries({
+    queries: sharedFetchTargets.map((t) => ({
+      ...baoQueries.kvMetadata(client, mount, t.path),
+      retry: false,
+    })),
+    combine: secretCombine,
+  })
+
+  const { sharedByEnv, sharedSecretsByBundle, mergedSharedFlatByEnv } = useMemo(() => {
+    const byEnv: Record<string, Record<string, SharedCellEntry>> = {}
+    const byBundle: Record<string, Record<string, Record<string, string>>> = {}
+    const flatByEnv: Record<string, Record<string, string>> = {}
+
+    sharedFetchTargets.forEach((t, idx) => {
+      const s = sharedSecretsCombined.data[idx] as { data?: Record<string, unknown> } | undefined
+      const m = sharedMetaCombined.data[idx] as KvMetadata | null | undefined
+      const normalized = normalizeSecretData(s?.data)
+      const parsedMeta = parseCustomMetadata(m?.custom_metadata)
+
+      byBundle[t.bundle] ??= {}
+      byBundle[t.bundle]![t.env] = normalized
+
+      byEnv[t.env] ??= {}
+      flatByEnv[t.env] ??= {}
+      for (const [k, val] of Object.entries(normalized)) {
+        byEnv[t.env]![k] = {
+          bundle: t.bundle,
+          value: val,
+          description: parsedMeta.keys[k]?.description,
+        }
+        flatByEnv[t.env]![k] = val
+      }
+    })
+
+    return {
+      sharedByEnv: byEnv,
+      sharedSecretsByBundle: byBundle,
+      mergedSharedFlatByEnv: flatByEnv,
+    }
+  }, [sharedFetchTargets, sharedSecretsCombined.data, sharedMetaCombined.data])
+
   const allRows = useMemo(
     () =>
       buildMatrixRows({
@@ -313,14 +401,32 @@ export function KvMatrixWorkspace({ mount, app, search, onSearchChange }: KvMatr
         versionsByEnv,
         metadataByEnv,
         staged,
+        sharedByEnv,
       }),
-    [orderedEnvs, secretsByEnv, versionsByEnv, metadataByEnv, staged],
-  )
-  const appMetadata = useMemo(
-    () => extractAppMetadata(orderedEnvs, metadataByEnv),
-    [orderedEnvs, metadataByEnv],
+    [orderedEnvs, secretsByEnv, versionsByEnv, metadataByEnv, staged, sharedByEnv],
   )
   const stagedSummary = useMemo(() => countStagedChanges(staged), [staged])
+
+  // Guard against accidental route changes or tab closes while staged CAS edits are uncommitted.
+  const navBlocker = useBlocker({
+    shouldBlockFn: () => stagedSummary.totalEdits > 0,
+    withResolver: true,
+    enableBeforeUnload: () => stagedSummary.totalEdits > 0,
+  })
+
+  const keyDescriptions = useMemo(() => {
+    const map: Record<string, string> = {}
+    for (const r of allRows) {
+      if (r.description.trim()) map[r.key] = r.description
+    }
+    return map
+  }, [allRows])
+
+  const primaryExportEnv =
+    (search.env && orderedEnvs.includes(search.env) ? search.env : undefined) ??
+    orderedEnvs.find((e) => capabilitiesByEnv[e]?.canRead) ??
+    orderedEnvs[0] ??
+    ''
   const allTags = useMemo(() => {
     const set = new Set<string>()
     for (const r of allRows) for (const t of r.tags) set.add(t)
@@ -480,7 +586,7 @@ export function KvMatrixWorkspace({ mount, app, search, onSearchChange }: KvMatr
   // -------------------------------------------------------------- filtering / display rows
   const filteredRows = useMemo(() => {
     const q = (search.q ?? '').trim().toLowerCase()
-    const revealValues = revealAll || Object.values(revealedCells).some(Boolean)
+    const searchValues = matchValues || revealAll || Object.values(revealedCells).some(Boolean)
     let out = allRows.filter((row) => {
       if (scope) {
         if (!row.key.startsWith(`${scope}/`)) return false
@@ -492,8 +598,9 @@ export function KvMatrixWorkspace({ mount, app, search, onSearchChange }: KvMatr
       if (!q) return true
       if (row.key.toLowerCase().includes(q)) return true
       if (row.description.toLowerCase().includes(q)) return true
+      if (row.sharedBundle?.toLowerCase().includes(q)) return true
       if (row.tags.some((t) => t.toLowerCase().includes(q))) return true
-      if (revealValues) {
+      if (searchValues) {
         for (const env of orderedEnvs) {
           if (row.cells[env]?.effectiveValue?.toLowerCase().includes(q)) return true
         }
@@ -511,6 +618,7 @@ export function KvMatrixWorkspace({ mount, app, search, onSearchChange }: KvMatr
     search.tag,
     search.q,
     stagedOnly,
+    matchValues,
     orderedEnvs,
     sortDesc,
     revealAll,
@@ -597,8 +705,8 @@ export function KvMatrixWorkspace({ mount, app, search, onSearchChange }: KvMatr
     <TooltipProvider delay={250}>
       <PageWide className="pb-24">
         <PageHeader
-          context={`${mount} /`}
-          title={app}
+          context={isSharedWorkspace ? `${mount} / shared /` : `${mount} /`}
+          title={titleLabel}
           description={
             descriptionLine ? (
               <span style={{ hyphens: 'none' }}>
@@ -614,6 +722,38 @@ export function KvMatrixWorkspace({ mount, app, search, onSearchChange }: KvMatr
           }
           actions={
             <>
+              {!isSharedWorkspace ? (
+                <Popover>
+                  <PopoverTrigger
+                    render={<Button variant="pill" size="sm" disabled={orderedEnvs.length === 0} />}
+                  >
+                    <Layers /> Shared
+                    {linkedSharedBundles.length > 0 ? (
+                      <span className="font-mono text-2xs text-fg-muted tabular-nums">
+                        {linkedSharedBundles.length}
+                      </span>
+                    ) : null}
+                  </PopoverTrigger>
+                  <PopoverContent align="end" className="w-auto p-3.5">
+                    <SharedLinksPopover
+                      mount={mount}
+                      app={app}
+                      environments={orderedEnvs}
+                      appMetadata={appMetadata}
+                      metadataByEnv={metadataByEnv}
+                      capabilitiesByEnv={capabilitiesByEnv}
+                      sharedSecretsByBundle={sharedSecretsByBundle}
+                      onInvalidateEnv={invalidateEnv}
+                      onStageSyncCopy={(incoming, bundle) => {
+                        setStaged((prev) => mergeStagedChanges(prev, incoming, secretsByEnv))
+                        toast.success(
+                          `Staged materialized copies from shared/${bundle} — review & commit to apply`,
+                        )
+                      }}
+                    />
+                  </PopoverContent>
+                </Popover>
+              ) : null}
               <Popover>
                 <PopoverTrigger
                   render={<Button variant="pill" size="sm" disabled={orderedEnvs.length === 0} />}
@@ -626,6 +766,7 @@ export function KvMatrixWorkspace({ mount, app, search, onSearchChange }: KvMatr
                     app={app}
                     environments={orderedEnvs}
                     defaultEnv={search.env}
+                    linkedShared={linkedSharedBundles}
                   />
                 </PopoverContent>
               </Popover>
@@ -644,9 +785,28 @@ export function KvMatrixWorkspace({ mount, app, search, onSearchChange }: KvMatr
                   />
                 </PopoverContent>
               </Popover>
+              {primaryExportEnv ? (
+                <EnvExportMenu
+                  env={primaryExportEnv}
+                  secrets={secretsByEnv[primaryExportEnv] ?? {}}
+                  sharedSecrets={mergedSharedFlatByEnv[primaryExportEnv]}
+                  comments={keyDescriptions}
+                  appName={titleLabel}
+                  variant="pill"
+                  size="sm"
+                />
+              ) : null}
               <DropdownMenu>
                 <DropdownMenuTrigger
-                  render={<Button variant="ghost" size="icon" aria-label="Application actions" />}
+                  render={
+                    <Button
+                      variant="ghost"
+                      size="icon"
+                      aria-label={
+                        isSharedWorkspace ? 'Shared bundle actions' : 'Application actions'
+                      }
+                    />
+                  }
                 >
                   <MoreHorizontal />
                 </DropdownMenuTrigger>
@@ -654,26 +814,6 @@ export function KvMatrixWorkspace({ mount, app, search, onSearchChange }: KvMatr
                   <DropdownMenuGroup>
                     <DropdownMenuItem onClick={() => setImportOpen(true)}>
                       <Upload /> Import .env…
-                    </DropdownMenuItem>
-                    <DropdownMenuItem
-                      disabled={orderedEnvs.length === 0}
-                      onClick={() => {
-                        const env =
-                          orderedEnvs.find((e) => capabilitiesByEnv[e]?.canRead) ?? orderedEnvs[0]
-                        if (env) void exportEnv(env, 'dotenv', 'copy')
-                      }}
-                    >
-                      <Copy /> Copy as .env
-                    </DropdownMenuItem>
-                    <DropdownMenuItem
-                      disabled={orderedEnvs.length === 0}
-                      onClick={() => {
-                        const env =
-                          orderedEnvs.find((e) => capabilitiesByEnv[e]?.canRead) ?? orderedEnvs[0]
-                        if (env) void exportEnv(env, 'json', 'download')
-                      }}
-                    >
-                      <Download /> Download .json
                     </DropdownMenuItem>
                     <DropdownMenuItem onClick={() => setAddEnvOpen(true)}>
                       <Plus /> Add environment…
@@ -689,7 +829,7 @@ export function KvMatrixWorkspace({ mount, app, search, onSearchChange }: KvMatr
                   </DropdownMenuGroup>
                   <DropdownMenuSeparator />
                   <DropdownMenuItem destructive onClick={() => setDeleteAppOpen(true)}>
-                    <Trash2 /> Delete application…
+                    <Trash2 /> {isSharedWorkspace ? 'Delete shared bundle…' : 'Delete application…'}
                   </DropdownMenuItem>
                 </DropdownMenuContent>
               </DropdownMenu>
@@ -707,6 +847,14 @@ export function KvMatrixWorkspace({ mount, app, search, onSearchChange }: KvMatr
           </PageTabsList>
 
           <PageTabsPanel value="secrets">
+            {isSharedWorkspace ? (
+              <SharedConsumersStrip
+                mount={mount}
+                bundle={titleLabel}
+                environments={orderedEnvs}
+                bundleSecretsByEnv={secretsByEnv}
+              />
+            ) : null}
             <SecretsTab
               {...{
                 mount,
@@ -729,6 +877,8 @@ export function KvMatrixWorkspace({ mount, app, search, onSearchChange }: KvMatr
                 allTags,
                 stagedOnly,
                 setStagedOnly,
+                matchValues,
+                setMatchValues,
                 revealAll,
                 setRevealAll: (v: boolean) => {
                   setRevealAll(v)
@@ -973,6 +1123,46 @@ export function KvMatrixWorkspace({ mount, app, search, onSearchChange }: KvMatr
             </AlertDialogFooter>
           </AlertDialogContent>
         </AlertDialog>
+
+        <AlertDialog
+          open={navBlocker.status === 'blocked'}
+          onOpenChange={(open) => {
+            if (!open && navBlocker.status === 'blocked') {
+              navBlocker.reset()
+            }
+          }}
+        >
+          <AlertDialogContent>
+            <AlertDialogHeader>
+              <AlertDialogTitle>Discard uncommitted changes?</AlertDialogTitle>
+              <AlertDialogDescription>
+                You have {stagedSummary.totalEdits} staged{' '}
+                {stagedSummary.totalEdits === 1 ? 'edit' : 'edits'} across {stagedSummary.envCount}{' '}
+                {stagedSummary.envCount === 1 ? 'environment' : 'environments'} that have not been
+                committed to OpenBao yet.
+              </AlertDialogDescription>
+            </AlertDialogHeader>
+            <AlertDialogFooter>
+              <Button
+                variant="outline"
+                onClick={() => {
+                  if (navBlocker.status === 'blocked') navBlocker.reset()
+                }}
+              >
+                Stay on page
+              </Button>
+              <Button
+                variant="destructive"
+                onClick={() => {
+                  setStaged({})
+                  if (navBlocker.status === 'blocked') navBlocker.proceed()
+                }}
+              >
+                Discard &amp; leave
+              </Button>
+            </AlertDialogFooter>
+          </AlertDialogContent>
+        </AlertDialog>
       </PageWide>
     </TooltipProvider>
   )
@@ -1148,6 +1338,8 @@ interface SecretsTabProps {
   allTags: string[]
   stagedOnly: boolean
   setStagedOnly: React.Dispatch<React.SetStateAction<boolean>>
+  matchValues: boolean
+  setMatchValues: React.Dispatch<React.SetStateAction<boolean>>
   revealAll: boolean
   setRevealAll: (v: boolean) => void
   revealOnHover: boolean
@@ -1252,6 +1444,8 @@ function SecretsTab(props: SecretsTabProps) {
     allTags,
     stagedOnly,
     setStagedOnly,
+    matchValues,
+    setMatchValues,
     revealAll,
     setRevealAll,
     revealOnHover,
@@ -1302,12 +1496,13 @@ function SecretsTab(props: SecretsTabProps) {
 
   const scopeSegments = scope ? scope.split('/').filter(Boolean) : []
   const hasFilters = Boolean(
-    search.q || (search.diff && search.diff !== 'all') || search.tag || stagedOnly,
+    search.q || (search.diff && search.diff !== 'all') || search.tag || stagedOnly || matchValues,
   )
 
   const clearFilters = () => {
     setSearchDraftLocal('')
     setStagedOnly(false)
+    setMatchValues(false)
     onSearchChange((prev) => ({ ...prev, q: undefined, diff: undefined, tag: undefined }))
   }
 
@@ -1552,6 +1747,12 @@ function SecretsTab(props: SecretsTabProps) {
                   onCheckedChange={(c) => setStagedOnly(Boolean(c))}
                 >
                   Has staged changes
+                </DropdownMenuCheckboxItem>
+                <DropdownMenuCheckboxItem
+                  checked={matchValues}
+                  onCheckedChange={(c) => setMatchValues(Boolean(c))}
+                >
+                  Match secret values
                 </DropdownMenuCheckboxItem>
               </DropdownMenuGroup>
               {allTags.length > 0 ? (
@@ -1949,6 +2150,22 @@ function SecretsTab(props: SecretsTabProps) {
                                   <span className="truncate font-mono text-sm text-fg">
                                     {item.row.key}
                                   </span>
+                                  {item.row.sharedBundle ? (
+                                    <Tooltip>
+                                      <TooltipTrigger
+                                        render={<span />}
+                                        className="inline-flex shrink-0 cursor-help items-center gap-0.5 rounded-sm border border-hairline bg-surface-elevated px-1 py-px font-mono text-2xs text-fg-subtle"
+                                      >
+                                        <Link2 className="size-2.5" />
+                                        {item.row.sharedBundle}
+                                      </TooltipTrigger>
+                                      <TooltipContent>
+                                        {item.row.isInheritedOnly
+                                          ? `Inherited from shared/${item.row.sharedBundle}. Edit any cell to create a local app override.`
+                                          : `Linked to shared/${item.row.sharedBundle} with local app override(s).`}
+                                      </TooltipContent>
+                                    </Tooltip>
+                                  ) : null}
                                   {item.row.diffStatus === 'differs' ? (
                                     <Tooltip>
                                       <TooltipTrigger
@@ -2710,17 +2927,33 @@ function MatrixValueCell({
         onClick={openEditor}
         disabled={!caps.canWrite}
         title={
-          caps.canWrite ? (isRich ? 'Open detail editor' : 'Edit inline') : 'Read-only environment'
+          caps.canWrite
+            ? cell.inheritedFrom
+              ? `Inherited from shared/${cell.inheritedFrom} — click to override locally`
+              : cell.isOverridden
+                ? 'Local override of shared key — click to edit'
+                : isRich
+                  ? 'Open detail editor'
+                  : 'Edit inline'
+            : 'Read-only environment'
         }
         className={cn(
           'min-w-0 flex-1 truncate text-left font-mono text-sm',
-          showPlain ? 'text-fg' : 'text-fg-subtle',
+          showPlain ? (cell.inheritedFrom ? 'text-fg-muted italic' : 'text-fg') : 'text-fg-subtle',
           caps.canWrite ? 'cursor-text' : 'cursor-default',
           effective === '' && showPlain && 'text-fg-subtle',
         )}
       >
         {effective === '' ? '(empty)' : showPlain ? effective.replace(/\s+/g, ' ') : MASK}
       </button>
+      {cell.isOverridden ? (
+        <span
+          className="shrink-0 font-mono text-2xs text-fg-subtle group-hover/cell:hidden"
+          title="Locally overrides shared bundle"
+        >
+          override
+        </span>
+      ) : null}
       <span className="flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity group-hover/cell:opacity-100 focus-within:opacity-100">
         {!caps.canWrite ? <Lock className="size-3 text-fg-subtle" aria-label="Read-only" /> : null}
         <Button
@@ -2750,15 +2983,17 @@ function MatrixValueCell({
             <Undo2 />
           </Button>
         ) : null}
-        {caps.canWrite ? (
+        {caps.canWrite && !cell.inheritedFrom ? (
           <Button
             variant="ghost"
             size="icon-sm"
             onClick={() => onStage(null)}
-            title="Stage deletion"
-            className="hover:text-danger"
+            title={
+              cell.isOverridden ? 'Revert local override back to shared value' : 'Stage deletion'
+            }
+            className={cell.isOverridden ? 'text-fg-muted hover:text-fg' : 'hover:text-danger'}
           >
-            <Trash2 />
+            {cell.isOverridden ? <Undo2 /> : <Trash2 />}
           </Button>
         ) : null}
       </span>

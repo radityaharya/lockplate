@@ -340,6 +340,59 @@ export class OpenBaoClient {
     return res.auth
   }
 
+  async loginLdap(params: {
+    mount?: string
+    username: string
+    password: string
+  }): Promise<BaoAuth> {
+    const mount = this.encodePathSegments(
+      normalizeMountPath(params.mount || 'ldap'),
+      'auth/ldap/login',
+    )
+    const trimmedUsername = params.username.trim()
+    if (!trimmedUsername) {
+      throw new OpenBaoError(400, ['Username is required'], 'auth/ldap/login')
+    }
+    const username = encodeURIComponent(trimmedUsername)
+    const path = `auth/${mount}/login/${username}`
+    const res = await this.requestEnvelope(path, z.unknown(), {
+      method: 'POST',
+      body: { password: params.password },
+    })
+    if (!res.auth || !res.auth.client_token) {
+      throw new OpenBaoError(401, ['LDAP login did not return a client token'], path)
+    }
+    return res.auth
+  }
+
+  async loginAppRole(params: {
+    mount?: string
+    roleId: string
+    secretId?: string
+  }): Promise<BaoAuth> {
+    const mount = this.encodePathSegments(
+      normalizeMountPath(params.mount || 'approle'),
+      'auth/approle/login',
+    )
+    const roleId = params.roleId.trim()
+    if (!roleId) {
+      throw new OpenBaoError(400, ['Role ID is required'], 'auth/approle/login')
+    }
+    const path = `auth/${mount}/login`
+    const body: Record<string, string> = { role_id: roleId }
+    if (params.secretId?.trim()) {
+      body.secret_id = params.secretId.trim()
+    }
+    const res = await this.requestEnvelope(path, z.unknown(), {
+      method: 'POST',
+      body,
+    })
+    if (!res.auth || !res.auth.client_token) {
+      throw new OpenBaoError(401, ['AppRole login did not return a client token'], path)
+    }
+    return res.auth
+  }
+
   async uiMounts(): Promise<UiMountsData> {
     const res = await this.requestEnvelope('sys/internal/ui/mounts', uiMountsDataSchema)
     return res.data ?? { secret: {}, auth: {} }
@@ -656,12 +709,37 @@ export class OpenBaoClient {
     }
   }
 
+  async lookupWrappedToken(wrappingToken: string): Promise<{
+    creationTime: string
+    creationTtl: number
+    creationPath: string
+  }> {
+    const lookupClient = new OpenBaoClient({
+      baseUrl: this.baseUrl,
+      token: wrappingToken.trim(),
+      namespace: this.namespace,
+    })
+    const lookupSchema = z.object({
+      creation_time: z.string().optional().default(''),
+      creation_ttl: z.number().optional().default(0),
+      creation_path: z.string().optional().default(''),
+    })
+    const res = await lookupClient.requestEnvelope('sys/wrapping/lookup', lookupSchema, {
+      method: 'POST',
+      body: {},
+    })
+    return {
+      creationTime: res.data?.creation_time ?? '',
+      creationTtl: res.data?.creation_ttl ?? 0,
+      creationPath: res.data?.creation_path ?? '',
+    }
+  }
+
   async unwrapSecret(wrappingToken: string): Promise<Record<string, string>> {
     const unwrapClient = new OpenBaoClient({
       baseUrl: this.baseUrl,
-      token: wrappingToken,
+      token: wrappingToken.trim(),
       namespace: this.namespace,
-      onUnauthorized: this.onUnauthorized,
     })
     const res = await unwrapClient.requestEnvelope('sys/wrapping/unwrap', z.unknown(), {
       method: 'POST',

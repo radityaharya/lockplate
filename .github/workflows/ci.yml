@@ -1,0 +1,38 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.5
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Generate route tree
+        run: bun run routes:gen
+
+      - name: Typecheck
+        run: bun run check
+
+      - name: Lint
+        run: bun run lint
+
+      - name: Format check
+        run: bun run fmt:check
+
+      - name: Unit tests
+        run: bun test src/lib/env-parser.test.ts src/lib/openbao/metadata.test.ts src/lib/openbao/schemas.test.ts src/features/kv-matrix/matrix-builder.test.ts src/features/kv-matrix/infisical-features.test.ts
+
+      - name: Production build
+        run: bun run build

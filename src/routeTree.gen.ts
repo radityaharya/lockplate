@@ -11,6 +11,7 @@
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as AuthenticatedRouteImport } from './routes/_authenticated'
 import { Route as LoginRouteImport } from './routes/login'
+import { Route as UnwrapRouteImport } from './routes/unwrap'
 import { Route as AuthenticatedIndexRouteImport } from './routes/_authenticated/index'
 import { Route as AuthenticatedAccessRouteImport } from './routes/_authenticated/access'
 import { Route as AuthCallbackRouteImport } from './routes/auth/callback'
@@ -19,6 +20,7 @@ import { Route as AuthenticatedEnginesDatabaseMountRouteImport } from './routes/
 import { Route as AuthenticatedEnginesPkiMountRouteImport } from './routes/_authenticated/engines/pki/$mount'
 import { Route as AuthenticatedEnginesTransitMountRouteImport } from './routes/_authenticated/engines/transit/$mount'
 import { Route as AuthenticatedKvMountBrowseRouteImport } from './routes/_authenticated/kv/$mount/browse'
+import { Route as AuthenticatedSharedMountBundleRouteImport } from './routes/_authenticated/shared/$mount/$bundle'
 
 const AuthenticatedRoute = AuthenticatedRouteImport.update({
   id: '/_authenticated',
@@ -27,6 +29,11 @@ const AuthenticatedRoute = AuthenticatedRouteImport.update({
 const LoginRoute = LoginRouteImport.update({
   id: '/login',
   path: '/login',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const UnwrapRoute = UnwrapRouteImport.update({
+  id: '/unwrap',
+  path: '/unwrap',
   getParentRoute: () => rootRouteImport,
 } as any)
 const AuthenticatedIndexRoute = AuthenticatedIndexRouteImport.update({
@@ -74,10 +81,17 @@ const AuthenticatedKvMountBrowseRoute =
     path: '/kv/$mount/browse',
     getParentRoute: () => AuthenticatedRoute,
   } as any)
+const AuthenticatedSharedMountBundleRoute =
+  AuthenticatedSharedMountBundleRouteImport.update({
+    id: '/shared/$mount/$bundle',
+    path: '/shared/$mount/$bundle',
+    getParentRoute: () => AuthenticatedRoute,
+  } as any)
 
 export interface FileRoutesByFullPath {
   '/': typeof AuthenticatedIndexRoute
   '/login': typeof LoginRoute
+  '/unwrap': typeof UnwrapRoute
   '/access': typeof AuthenticatedAccessRoute
   '/auth/callback': typeof AuthCallbackRoute
   '/apps/$mount/$app': typeof AuthenticatedAppsMountAppRoute
@@ -85,9 +99,11 @@ export interface FileRoutesByFullPath {
   '/engines/pki/$mount': typeof AuthenticatedEnginesPkiMountRoute
   '/engines/transit/$mount': typeof AuthenticatedEnginesTransitMountRoute
   '/kv/$mount/browse': typeof AuthenticatedKvMountBrowseRoute
+  '/shared/$mount/$bundle': typeof AuthenticatedSharedMountBundleRoute
 }
 export interface FileRoutesByTo {
   '/login': typeof LoginRoute
+  '/unwrap': typeof UnwrapRoute
   '/access': typeof AuthenticatedAccessRoute
   '/auth/callback': typeof AuthCallbackRoute
   '/': typeof AuthenticatedIndexRoute
@@ -96,11 +112,13 @@ export interface FileRoutesByTo {
   '/engines/pki/$mount': typeof AuthenticatedEnginesPkiMountRoute
   '/engines/transit/$mount': typeof AuthenticatedEnginesTransitMountRoute
   '/kv/$mount/browse': typeof AuthenticatedKvMountBrowseRoute
+  '/shared/$mount/$bundle': typeof AuthenticatedSharedMountBundleRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/_authenticated': typeof AuthenticatedRouteWithChildren
   '/login': typeof LoginRoute
+  '/unwrap': typeof UnwrapRoute
   '/_authenticated/access': typeof AuthenticatedAccessRoute
   '/auth/callback': typeof AuthCallbackRoute
   '/_authenticated/': typeof AuthenticatedIndexRoute
@@ -109,12 +127,14 @@ export interface FileRoutesById {
   '/_authenticated/engines/pki/$mount': typeof AuthenticatedEnginesPkiMountRoute
   '/_authenticated/engines/transit/$mount': typeof AuthenticatedEnginesTransitMountRoute
   '/_authenticated/kv/$mount/browse': typeof AuthenticatedKvMountBrowseRoute
+  '/_authenticated/shared/$mount/$bundle': typeof AuthenticatedSharedMountBundleRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
   fullPaths:
     | '/'
     | '/login'
+    | '/unwrap'
     | '/access'
     | '/auth/callback'
     | '/apps/$mount/$app'
@@ -122,9 +142,11 @@ export interface FileRouteTypes {
     | '/engines/pki/$mount'
     | '/engines/transit/$mount'
     | '/kv/$mount/browse'
+    | '/shared/$mount/$bundle'
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/login'
+    | '/unwrap'
     | '/access'
     | '/auth/callback'
     | '/'
@@ -133,10 +155,12 @@ export interface FileRouteTypes {
     | '/engines/pki/$mount'
     | '/engines/transit/$mount'
     | '/kv/$mount/browse'
+    | '/shared/$mount/$bundle'
   id:
     | '__root__'
     | '/_authenticated'
     | '/login'
+    | '/unwrap'
     | '/_authenticated/access'
     | '/auth/callback'
     | '/_authenticated/'
@@ -145,11 +169,13 @@ export interface FileRouteTypes {
     | '/_authenticated/engines/pki/$mount'
     | '/_authenticated/engines/transit/$mount'
     | '/_authenticated/kv/$mount/browse'
+    | '/_authenticated/shared/$mount/$bundle'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
   AuthenticatedRoute: typeof AuthenticatedRouteWithChildren
   LoginRoute: typeof LoginRoute
+  UnwrapRoute: typeof UnwrapRoute
   AuthCallbackRoute: typeof AuthCallbackRoute
 }
 
@@ -167,6 +193,13 @@ declare module '@tanstack/react-router' {
       path: '/login'
       fullPath: '/login'
       preLoaderRoute: typeof LoginRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/unwrap': {
+      id: '/unwrap'
+      path: '/unwrap'
+      fullPath: '/unwrap'
+      preLoaderRoute: typeof UnwrapRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/_authenticated/': {
@@ -225,6 +258,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthenticatedKvMountBrowseRouteImport
       parentRoute: typeof AuthenticatedRoute
     }
+    '/_authenticated/shared/$mount/$bundle': {
+      id: '/_authenticated/shared/$mount/$bundle'
+      path: '/shared/$mount/$bundle'
+      fullPath: '/shared/$mount/$bundle'
+      preLoaderRoute: typeof AuthenticatedSharedMountBundleRouteImport
+      parentRoute: typeof AuthenticatedRoute
+    }
   }
 }
 
@@ -236,6 +276,7 @@ interface AuthenticatedRouteChildren {
   AuthenticatedEnginesPkiMountRoute: typeof AuthenticatedEnginesPkiMountRoute
   AuthenticatedEnginesTransitMountRoute: typeof AuthenticatedEnginesTransitMountRoute
   AuthenticatedKvMountBrowseRoute: typeof AuthenticatedKvMountBrowseRoute
+  AuthenticatedSharedMountBundleRoute: typeof AuthenticatedSharedMountBundleRoute
 }
 
 const AuthenticatedRouteChildren: AuthenticatedRouteChildren = {
@@ -247,6 +288,7 @@ const AuthenticatedRouteChildren: AuthenticatedRouteChildren = {
   AuthenticatedEnginesPkiMountRoute: AuthenticatedEnginesPkiMountRoute,
   AuthenticatedEnginesTransitMountRoute: AuthenticatedEnginesTransitMountRoute,
   AuthenticatedKvMountBrowseRoute: AuthenticatedKvMountBrowseRoute,
+  AuthenticatedSharedMountBundleRoute: AuthenticatedSharedMountBundleRoute,
 }
 
 const AuthenticatedRouteWithChildren = AuthenticatedRoute._addFileChildren(
@@ -256,6 +298,7 @@ const AuthenticatedRouteWithChildren = AuthenticatedRoute._addFileChildren(
 const rootRouteChildren: RootRouteChildren = {
   AuthenticatedRoute: AuthenticatedRouteWithChildren,
   LoginRoute: LoginRoute,
+  UnwrapRoute: UnwrapRoute,
   AuthCallbackRoute: AuthCallbackRoute,
 }
 export const routeTree = rootRouteImport

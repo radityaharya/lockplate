@@ -16,6 +16,7 @@ export {
   type MatrixDiffStatus,
   type SecretCellState,
   type SecretMatrixRow,
+  type SharedCellEntry,
   type StagedChanges,
   type StagedChangesSummary,
 } from './matrix-builder'
@@ -47,6 +48,12 @@ export {
 export { ConnectPopover, type ConnectPopoverProps } from './connect-popover'
 export { AddEnvPopover, type AddEnvPopoverProps } from './add-env-popover'
 export { SharePopover, type SharePopoverProps } from './share-popover'
+export {
+  SharedLinksPopover,
+  SharedConsumersStrip,
+  type SharedLinksPopoverProps,
+  type SharedConsumersStripProps,
+} from './shared-links-popover'
 export { RowDetailPanel, type RowDetailPanelProps } from './row-detail-panel'
 export { SettingsTab, type SettingsTabProps } from './settings-tab'
 export {

@@ -175,6 +175,7 @@ function HomePage() {
 
   const [filter, setFilter] = useState('')
   const [newAppOpen, setNewAppOpen] = useState(false)
+  const [newSharedOpen, setNewSharedOpen] = useState(false)
 
   const healthQuery = useQuery(baoQueries.health(client))
   const mountsQuery = useQuery(baoQueries.mounts(client))
@@ -186,6 +187,20 @@ function HomePage() {
     ...baoQueries.kvList(client, primaryKvMount, ''),
     enabled: categorized.kvV2.length > 0,
   })
+
+  const kvSharedQuery = useQuery({
+    ...baoQueries.kvList(client, primaryKvMount, 'shared'),
+    enabled: categorized.kvV2.length > 0,
+  })
+
+  const sharedBundles =
+    mountsQuery.isPending || kvSharedQuery.isPending
+      ? []
+      : (kvSharedQuery.data ?? [])
+          .filter((k) => k.endsWith('/'))
+          .map((k) => k.slice(0, -1))
+          .filter(Boolean)
+          .sort((a, b) => a.localeCompare(b))
 
   const apps =
     mountsQuery.isPending || kvRootQuery.isPending
@@ -619,6 +634,68 @@ function HomePage() {
         )}
       </Section>
 
+      {sharedBundles.length > 0 ? (
+        <Section
+          title={
+            <span className="inline-flex items-baseline gap-2">
+              Shared bundles
+              <span className="font-mono text-xs font-normal text-fg-subtle tabular-nums">
+                {sharedBundles.length}
+              </span>
+            </span>
+          }
+          actions={
+            <Button variant="ghost" size="sm" onClick={() => setNewSharedOpen(true)}>
+              <Plus /> New shared bundle
+            </Button>
+          }
+          className="mt-8"
+        >
+          <TableShell>
+            <Table>
+              <THead>
+                <Tr>
+                  <Th>Bundle</Th>
+                  <Th>Path</Th>
+                  <Th className="w-10" aria-label="" />
+                </Tr>
+              </THead>
+              <tbody>
+                {sharedBundles.map((bundle) => (
+                  <Tr
+                    key={bundle}
+                    interactive
+                    onClick={() =>
+                      void navigate({
+                        to: '/shared/$mount/$bundle',
+                        params: { mount: primaryKvMount, bundle },
+                      })
+                    }
+                  >
+                    <Td>
+                      <Link
+                        to="/shared/$mount/$bundle"
+                        params={{ mount: primaryKvMount, bundle }}
+                        onClick={(e) => e.stopPropagation()}
+                        className="font-mono text-sm text-fg outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
+                      >
+                        {bundle}
+                      </Link>
+                    </Td>
+                    <Td className="font-mono text-xs text-fg-subtle">
+                      {primaryKvMount}/shared/{bundle}/
+                    </Td>
+                    <Td className="text-right">
+                      <ChevronRight className="ml-auto size-4 text-fg-subtle" aria-hidden />
+                    </Td>
+                  </Tr>
+                ))}
+              </tbody>
+            </Table>
+          </TableShell>
+        </Section>
+      ) : null}
+
       <Section title="Recent changes" className="mt-8">
         {changesPending && recentChanges.length === 0 ? (
           <TableShell aria-hidden>
@@ -959,6 +1036,15 @@ function HomePage() {
         mounts={categorized.kvV2.map((m) => normalizeMountPath(m.mount))}
         defaultMount={normalizeMountPath(primaryKvMount)}
         existingApps={(m) => (m === normalizeMountPath(primaryKvMount) ? apps : [])}
+      />
+
+      <NewApplicationDialog
+        open={newSharedOpen}
+        onOpenChange={setNewSharedOpen}
+        kind="shared"
+        mounts={categorized.kvV2.map((m) => normalizeMountPath(m.mount))}
+        defaultMount={normalizeMountPath(primaryKvMount)}
+        existingApps={(m) => (m === normalizeMountPath(primaryKvMount) ? sharedBundles : [])}
       />
     </Page>
   )

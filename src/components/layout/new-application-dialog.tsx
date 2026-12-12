@@ -37,8 +37,10 @@ export interface NewApplicationDialogProps {
   /** KV v2 mounts the user can pick from. */
   mounts: string[]
   defaultMount?: string
-  /** Existing app names on the selected mount, for the duplicate check. */
+  /** Existing app or bundle names on the selected mount, for the duplicate check. */
   existingApps?: (mount: string) => string[]
+  /** `'app'` creates `<mount>/<name>/<env>`; `'shared'` creates `<mount>/shared/<name>/<env>`. */
+  kind?: 'app' | 'shared'
 }
 
 export function NewApplicationDialog(props: NewApplicationDialogProps) {
@@ -52,7 +54,9 @@ function NewApplicationForm({
   mounts,
   defaultMount,
   existingApps,
+  kind = 'app',
 }: NewApplicationDialogProps) {
+  const isShared = kind === 'shared'
   const client = useOpenBaoClient()
   const queryClient = useQueryClient()
   const navigate = useNavigate()
@@ -113,18 +117,24 @@ function NewApplicationForm({
       for (const env of chosen) {
         await client.writeKvSecret({
           mount,
-          path: `${cleanName}/${env}`,
-          data: { APP_ENV: env },
+          path: isShared ? `shared/${cleanName}/${env}` : `${cleanName}/${env}`,
+          data: isShared ? {} : { APP_ENV: env },
           cas: 0, // never overwrite an existing path
         })
         created.push(env)
       }
-      await queryClient.invalidateQueries({ queryKey: baoQueryKeys.kvList(mount, '') })
+      await queryClient.invalidateQueries({
+        queryKey: baoQueryKeys.kvList(mount, isShared ? 'shared' : ''),
+      })
       toast.success(
-        `Created ${cleanName} with ${created.length} environment${created.length === 1 ? '' : 's'}`,
+        `Created ${isShared ? `shared/${cleanName}` : cleanName} with ${created.length} environment${created.length === 1 ? '' : 's'}`,
       )
       onOpenChange(false)
-      void navigate({ to: '/apps/$mount/$app', params: { mount, app: cleanName } })
+      if (isShared) {
+        void navigate({ to: '/shared/$mount/$bundle', params: { mount, bundle: cleanName } })
+      } else {
+        void navigate({ to: '/apps/$mount/$app', params: { mount, app: cleanName } })
+      }
     } catch (err) {
       const reason = err instanceof Error ? err.message : 'Unknown error'
       toast.error(
@@ -133,7 +143,9 @@ function NewApplicationForm({
           : `Couldn't create ${cleanName}: ${reason}`,
       )
       if (created.length > 0) {
-        await queryClient.invalidateQueries({ queryKey: baoQueryKeys.kvList(mount, '') })
+        await queryClient.invalidateQueries({
+          queryKey: baoQueryKeys.kvList(mount, isShared ? 'shared' : ''),
+        })
       }
     } finally {
       setSubmitting(false)
@@ -144,11 +156,12 @@ function NewApplicationForm({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="max-w-md">
         <DialogHeader>
-          <DialogTitle>New application</DialogTitle>
+          <DialogTitle>{isShared ? 'New shared bundle' : 'New application'}</DialogTitle>
           <DialogDescription>
             Creates{' '}
             <span className="font-mono text-fg">
-              {mount}/{cleanName || '<name>'}/
+              {mount}/{isShared ? 'shared/' : ''}
+              {cleanName || '<name>'}/
             </span>{' '}
             with one path per environment.
           </DialogDescription>
@@ -184,7 +197,7 @@ function NewApplicationForm({
               id="new-app-name"
               value={name}
               onChange={(e) => setName(e.target.value)}
-              placeholder="billing-worker"
+              placeholder={isShared ? 'dwh' : 'billing-worker'}
               className="font-mono"
               autoFocus
               autoComplete="off"

@@ -37,6 +37,7 @@ import { useOpenBaoClient } from '@/features/auth/auth-store'
 import {
   detectAndParseSecrets,
   diffSecretImport,
+  expandEnvReferences,
   type EnvParseResult,
   type SecretImportDiffItem,
 } from '@/lib/env-parser'
@@ -171,6 +172,10 @@ function EnvImportDialogBody({
   const [prodConfirmOpen, setProdConfirmOpen] = useState(false)
   /** Keys of commented-out assignments (`# KEY=value`) the user chose to import anyway. */
   const [includedCommented, setIncludedCommented] = useState<Set<string>>(() => new Set())
+  /** Opt-in expansion of `${VAR}` references against file + existing env values. */
+  const [expandRefs, setExpandRefs] = useState(false)
+  /** Keys unchecked by the user in the diff preview (skipped from import/removal). */
+  const [excludedKeys, setExcludedKeys] = useState<Set<string>>(() => new Set())
   const [isImportingProd, setIsImportingProd] = useState(false)
 
   const [debouncedRawInput] = useDebouncedValue(rawInput, { wait: 120 })
@@ -213,14 +218,34 @@ function EnvImportDialogBody({
     ? (liveTargetQuery.data?.metadata.version ?? versionsByEnv[targetEnv] ?? 0)
     : 0
 
+  const baseIncoming = useMemo(
+    () => withIncludedCommented(parsed.result, includedCommented),
+    [parsed.result, includedCommented],
+  )
+
+  const hasBracedRefs = useMemo(
+    () => Object.values(baseIncoming).some((val) => /\$\{[A-Za-z_][A-Za-z0-9_]*/.test(val)),
+    [baseIncoming],
+  )
+
+  const expansion = useMemo(
+    () =>
+      expandRefs
+        ? expandEnvReferences(baseIncoming, currentSecrets)
+        : { entries: baseIncoming, expandedKeys: [], unresolved: [] },
+    [expandRefs, baseIncoming, currentSecrets],
+  )
+
+  const effectiveIncoming = expansion.entries
+
   const diffItems = useMemo(() => {
     if (!debouncedRawInput.trim()) return []
     return diffSecretImport({
       current: currentSecrets,
-      incoming: withIncludedCommented(parsed.result, includedCommented),
+      incoming: effectiveIncoming,
       mode,
     })
-  }, [debouncedRawInput, currentSecrets, parsed.result, includedCommented, mode])
+  }, [debouncedRawInput, currentSecrets, effectiveIncoming, mode])
 
   const diffCounts = useMemo(() => {
     const counts: Record<DiffFilter, number> = {
@@ -241,6 +266,22 @@ function EnvImportDialogBody({
     return diffItems.filter((item) => item.status === diffFilter)
   }, [diffItems, diffFilter])
 
+  const mutableDiffItems = useMemo(
+    () => diffItems.filter((item) => item.status !== 'unchanged'),
+    [diffItems],
+  )
+
+  const activeMutationCount = useMemo(
+    () => mutableDiffItems.filter((item) => !excludedKeys.has(item.key)).length,
+    [mutableDiffItems, excludedKeys],
+  )
+
+  const activeRemovedCount = useMemo(
+    () =>
+      diffItems.filter((item) => item.status === 'removed' && !excludedKeys.has(item.key)).length,
+    [diffItems, excludedKeys],
+  )
+
   const syncParsed = useMemo(() => {
     if (!rawInput.trim()) {
       return {
@@ -251,10 +292,25 @@ function EnvImportDialogBody({
     return detectAndParseSecrets(rawInput)
   }, [rawInput])
 
-  const incomingCount = Object.keys(
-    withIncludedCommented(syncParsed.result, includedCommented),
-  ).length
-  const netMutationCount = diffCounts.added + diffCounts.changed + diffCounts.removed
+  const syncIncoming = useMemo(() => {
+    const base = withIncludedCommented(syncParsed.result, includedCommented)
+    return expandRefs ? expandEnvReferences(base, currentSecrets).entries : base
+  }, [syncParsed.result, includedCommented, expandRefs, currentSecrets])
+
+  const selectedIncomingCount = useMemo(
+    () => Object.keys(syncIncoming).filter((key) => !excludedKeys.has(key)).length,
+    [syncIncoming, excludedKeys],
+  )
+  const netMutationCount = activeMutationCount
+
+  function toggleExcludedKey(key: string, include: boolean) {
+    setExcludedKeys((prev) => {
+      const next = new Set(prev)
+      if (include) next.delete(key)
+      else next.add(key)
+      return next
+    })
+  }
 
   async function executeImport() {
     if (!targetEnv || !targetCanWrite) {
@@ -262,11 +318,25 @@ function EnvImportDialogBody({
       return
     }
     const freshParsed = detectAndParseSecrets(rawInput)
-    const incoming = withIncludedCommented(freshParsed.result, includedCommented)
+    const rawMerged = withIncludedCommented(freshParsed.result, includedCommented)
+    const expanded = expandRefs ? expandEnvReferences(rawMerged, currentSecrets).entries : rawMerged
+    const incoming: Record<string, string> = {}
+    for (const [k, v] of Object.entries(expanded)) {
+      if (!excludedKeys.has(k)) incoming[k] = v
+    }
     const count = Object.keys(incoming).length
     if (count === 0 && mode === 'merge') {
-      toast.error('No valid secret entries found to import')
+      toast.error('No selected secret entries found to import')
       return
+    }
+
+    const nextReplaceData: Record<string, string> = { ...incoming }
+    if (mode === 'replace') {
+      for (const [k, v] of Object.entries(currentSecrets)) {
+        if (!(k in expanded) && excludedKeys.has(k)) {
+          nextReplaceData[k] = v
+        }
+      }
     }
 
     const targetPath = `${app}/${targetEnv}`
@@ -285,7 +355,7 @@ function EnvImportDialogBody({
           : await client.writeKvSecret({
               mount: cleanMount,
               path: targetPath,
-              data: mode === 'merge' ? { ...currentSecrets, ...incoming } : incoming,
+              data: mode === 'merge' ? { ...currentSecrets, ...incoming } : nextReplaceData,
               cas: expectedCas,
             })
 
@@ -539,7 +609,8 @@ function EnvImportDialogBody({
               <div className="flex items-center gap-3">
                 {rawInput.trim() ? (
                   <span className="text-xs text-fg-muted tabular-nums">
-                    {parsed.format} · {incomingCount} {incomingCount === 1 ? 'key' : 'keys'}
+                    {parsed.format} · {selectedIncomingCount}{' '}
+                    {selectedIncomingCount === 1 ? 'key' : 'keys'}
                   </span>
                 ) : null}
                 {loadedFileName ? (
@@ -735,10 +806,31 @@ function EnvImportDialogBody({
             </div>
           ) : null}
 
+          {/* Optional ${VAR} reference expansion */}
+          {hasBracedRefs ? (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-hairline bg-surface px-3 py-2 text-xs">
+              <label className="flex cursor-pointer items-center gap-2.5 text-fg">
+                <Checkbox checked={expandRefs} onCheckedChange={(v) => setExpandRefs(Boolean(v))} />
+                <span>
+                  Expand <code className="font-mono text-fg">${'{VAR}'}</code> references against
+                  imported &amp; existing keys
+                </span>
+              </label>
+              {expandRefs ? (
+                <span className="font-mono text-2xs text-fg-muted tabular-nums">
+                  {expansion.expandedKeys.length} expanded
+                  {expansion.unresolved.length > 0
+                    ? ` · ${expansion.unresolved.length} unresolved`
+                    : ''}
+                </span>
+              ) : null}
+            </div>
+          ) : null}
+
           {/* Live diff preview */}
           <div className="space-y-2">
             <div className="flex flex-wrap items-center gap-2">
-              <div className="inline-flex h-8 max-w-full items-center gap-0.5 overflow-x-auto rounded-md border border-hairline bg-surface p-0.5">
+              <div className="inline-flex h-8 max-w-full items-center gap-0.5 overflow-x-auto rounded-md border border-hairline bg-surface p-0.5 [scrollbar-width:none] max-sm:[mask-image:linear-gradient(to_left,transparent,black_1.5rem)]">
                 {(
                   [
                     ['all', 'All'],
@@ -787,8 +879,26 @@ function EnvImportDialogBody({
                   <Table className="table-fixed">
                     <THead>
                       <tr>
-                        <Th className="w-[28%]">Key</Th>
-                        <Th className="w-36">Status</Th>
+                        <Th className="w-10">
+                          {mutableDiffItems.length > 0 ? (
+                            <Checkbox
+                              checked={
+                                mutableDiffItems.length > 0 &&
+                                mutableDiffItems.every((i) => !excludedKeys.has(i.key))
+                              }
+                              onCheckedChange={(checked) => {
+                                if (checked) {
+                                  setExcludedKeys(new Set())
+                                } else {
+                                  setExcludedKeys(new Set(mutableDiffItems.map((i) => i.key)))
+                                }
+                              }}
+                              aria-label="Toggle all changes"
+                            />
+                          ) : null}
+                        </Th>
+                        <Th className="w-[26%]">Key</Th>
+                        <Th className="w-32">Status</Th>
                         <Th>
                           <EnvLabel
                             env={targetEnv || 'env'}
@@ -801,40 +911,58 @@ function EnvImportDialogBody({
                     <tbody>
                       {!debouncedRawInput.trim() ? (
                         <tr>
-                          <td colSpan={4} className="px-3 py-10 text-center text-sm text-fg-muted">
+                          <td colSpan={5} className="px-3 py-10 text-center text-sm text-fg-muted">
                             Paste or drop secrets above to preview the live diff against{' '}
                             <code className="font-mono text-fg">{targetEnv || 'target'}</code>.
                           </td>
                         </tr>
                       ) : visibleDiffItems.length === 0 ? (
                         <tr>
-                          <td colSpan={4} className="px-3 py-10 text-center text-sm text-fg-muted">
+                          <td colSpan={5} className="px-3 py-10 text-center text-sm text-fg-muted">
                             No keys match these filters.
                           </td>
                         </tr>
                       ) : (
-                        visibleDiffItems.map((item) => (
-                          <Tr key={item.key}>
-                            <Td className="truncate font-mono" title={item.key}>
-                              {item.key}
-                            </Td>
-                            <Td>
-                              <ImportStatusLabel status={item.status} />
-                            </Td>
-                            <Td
-                              className="truncate font-mono"
-                              title={revealed ? item.currentValue : undefined}
+                        visibleDiffItems.map((item) => {
+                          const isMutable = item.status !== 'unchanged'
+                          const isIncluded = !excludedKeys.has(item.key)
+                          return (
+                            <Tr
+                              key={item.key}
+                              className={cn(isMutable && !isIncluded && 'opacity-45')}
                             >
-                              <DiffValue value={item.currentValue} revealed={revealed} />
-                            </Td>
-                            <Td
-                              className="truncate font-mono"
-                              title={revealed ? item.incomingValue : undefined}
-                            >
-                              <DiffValue value={item.incomingValue} revealed={revealed} />
-                            </Td>
-                          </Tr>
-                        ))
+                              <Td>
+                                {isMutable ? (
+                                  <Checkbox
+                                    checked={isIncluded}
+                                    onCheckedChange={(checked) =>
+                                      toggleExcludedKey(item.key, Boolean(checked))
+                                    }
+                                    aria-label={`Include ${item.key}`}
+                                  />
+                                ) : null}
+                              </Td>
+                              <Td className="truncate font-mono" title={item.key}>
+                                {item.key}
+                              </Td>
+                              <Td>
+                                <ImportStatusLabel status={item.status} />
+                              </Td>
+                              <Td
+                                className="truncate font-mono"
+                                title={revealed ? item.currentValue : undefined}
+                              >
+                                <DiffValue value={item.currentValue} revealed={revealed} />
+                              </Td>
+                              <Td
+                                className="truncate font-mono"
+                                title={revealed ? item.incomingValue : undefined}
+                              >
+                                <DiffValue value={item.incomingValue} revealed={revealed} />
+                              </Td>
+                            </Tr>
+                          )
+                        })
                       )}
                     </tbody>
                   </Table>
@@ -851,39 +979,58 @@ function EnvImportDialogBody({
               ) : visibleDiffItems.length === 0 ? (
                 <p className="px-1 py-6 text-sm text-fg-muted">No keys match these filters.</p>
               ) : (
-                visibleDiffItems.map((item) => (
-                  <div
-                    key={item.key}
-                    className="rounded-lg border border-hairline bg-row px-3 py-3"
-                  >
-                    <div className="flex items-center gap-2.5">
-                      <span className="min-w-0 flex-1 font-mono text-sm break-all" title={item.key}>
-                        {item.key}
-                      </span>
-                      <ImportStatusLabel status={item.status} />
-                    </div>
-                    <div className="mt-2.5 grid grid-cols-2 gap-3">
-                      <div className="min-w-0">
-                        <p className="text-xs text-fg-muted">Current</p>
-                        <p
-                          className="mt-1 truncate font-mono text-sm"
-                          title={revealed ? item.currentValue : undefined}
+                visibleDiffItems.map((item) => {
+                  const isMutable = item.status !== 'unchanged'
+                  const isIncluded = !excludedKeys.has(item.key)
+                  return (
+                    <div
+                      key={item.key}
+                      className={cn(
+                        'rounded-lg border border-hairline bg-row px-3 py-3',
+                        isMutable && !isIncluded && 'opacity-45',
+                      )}
+                    >
+                      <div className="flex items-center gap-2.5">
+                        {isMutable ? (
+                          <Checkbox
+                            checked={isIncluded}
+                            onCheckedChange={(checked) =>
+                              toggleExcludedKey(item.key, Boolean(checked))
+                            }
+                            aria-label={`Include ${item.key}`}
+                          />
+                        ) : null}
+                        <span
+                          className="min-w-0 flex-1 font-mono text-sm break-all"
+                          title={item.key}
                         >
-                          <DiffValue value={item.currentValue} revealed={revealed} />
-                        </p>
+                          {item.key}
+                        </span>
+                        <ImportStatusLabel status={item.status} />
                       </div>
-                      <div className="min-w-0">
-                        <p className="text-xs text-fg-muted">Incoming</p>
-                        <p
-                          className="mt-1 truncate font-mono text-sm"
-                          title={revealed ? item.incomingValue : undefined}
-                        >
-                          <DiffValue value={item.incomingValue} revealed={revealed} />
-                        </p>
+                      <div className="mt-2.5 grid grid-cols-2 gap-3">
+                        <div className="min-w-0">
+                          <p className="text-xs text-fg-muted">Current</p>
+                          <p
+                            className="mt-1 truncate font-mono text-sm"
+                            title={revealed ? item.currentValue : undefined}
+                          >
+                            <DiffValue value={item.currentValue} revealed={revealed} />
+                          </p>
+                        </div>
+                        <div className="min-w-0">
+                          <p className="text-xs text-fg-muted">Incoming</p>
+                          <p
+                            className="mt-1 truncate font-mono text-sm"
+                            title={revealed ? item.incomingValue : undefined}
+                          >
+                            <DiffValue value={item.incomingValue} revealed={revealed} />
+                          </p>
+                        </div>
                       </div>
                     </div>
-                  </div>
-                ))
+                  )
+                })
               )}
             </div>
           </div>
@@ -911,15 +1058,15 @@ function EnvImportDialogBody({
                     isSubmitting ||
                     !targetEnv ||
                     !targetCanWrite ||
-                    (incomingCount === 0 && mode === 'merge') ||
+                    (selectedIncomingCount === 0 && mode === 'merge') ||
                     !rawInput.trim()
                   }
                 >
                   {isSubmitting
                     ? 'Importing…'
                     : mode === 'merge'
-                      ? `Merge ${incomingCount} key${incomingCount === 1 ? '' : 's'}`
-                      : `Replace with ${incomingCount} key${incomingCount === 1 ? '' : 's'}`}
+                      ? `Merge ${selectedIncomingCount} key${selectedIncomingCount === 1 ? '' : 's'}`
+                      : `Replace with ${selectedIncomingCount} key${selectedIncomingCount === 1 ? '' : 's'}`}
                 </Button>
               )}
             </form.Subscribe>
@@ -940,7 +1087,7 @@ function EnvImportDialogBody({
               <code className="font-mono text-fg">
                 {cleanMount}/{app}
               </code>
-              {diffCounts.removed > 0 ? `, removing ${diffCounts.removed} existing key(s)` : ''}.
+              {activeRemovedCount > 0 ? `, removing ${activeRemovedCount} existing key(s)` : ''}.
               Confirm you want to write a new version (CAS v{targetVersion}).
             </AlertDialogDescription>
           </AlertDialogHeader>

@@ -161,7 +161,49 @@ describe('matrix-builder', () => {
       owner: 'payments-team',
       description: 'Payments service',
       tags: ['pci', 'billing'],
+      shared: [],
     })
+  })
+
+  test('merges virtually inherited shared bundle keys, local overrides, and revert-to-shared', () => {
+    const rows = buildMatrixRows({
+      environments: ['development', 'production'],
+      secretsByEnv: {
+        development: { APP_ONLY: 'dev', DWH_HOST: 'localhost' },
+        production: { APP_ONLY: 'prod' },
+      },
+      versionsByEnv: { development: 1, production: 1 },
+      metadataByEnv: {},
+      staged: {
+        development: { DWH_HOST: null },
+      },
+      sharedByEnv: {
+        development: {
+          DWH_HOST: { bundle: 'dwh', value: 'dwh-dev.internal', description: 'Warehouse host' },
+          DWH_PORT: { bundle: 'dwh', value: '5432' },
+        },
+        production: {
+          DWH_HOST: { bundle: 'dwh', value: 'dwh-prod.internal', description: 'Warehouse host' },
+          DWH_PORT: { bundle: 'dwh', value: '5432' },
+        },
+      },
+    })
+
+    const dwhPort = rows.find((r) => r.key === 'DWH_PORT')
+    expect(dwhPort?.sharedBundle).toBe('dwh')
+    expect(dwhPort?.isInheritedOnly).toBe(true)
+    expect(dwhPort?.cells.development?.inheritedFrom).toBe('dwh')
+    expect(dwhPort?.cells.development?.effectiveValue).toBe('5432')
+    expect(dwhPort?.cells.production?.inheritedFrom).toBe('dwh')
+
+    const dwhHost = rows.find((r) => r.key === 'DWH_HOST')
+    expect(dwhHost?.description).toBe('Warehouse host')
+    // Staged null on an overridden key reverts to the shared value (not marked deleted!)
+    expect(dwhHost?.cells.development?.isDirty).toBe(true)
+    expect(dwhHost?.cells.development?.isDeleted).toBe(false)
+    expect(dwhHost?.cells.development?.effectiveValue).toBe('dwh-dev.internal')
+    expect(dwhHost?.cells.production?.inheritedFrom).toBe('dwh')
+    expect(dwhHost?.cells.production?.effectiveValue).toBe('dwh-prod.internal')
   })
 
   test('staged changeset mutation helpers and CAS write payload builder', () => {

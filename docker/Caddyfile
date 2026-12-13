@@ -3,19 +3,43 @@
 
   header {
     X-Frame-Options "DENY"
+    Permissions-Policy "camera=(), microphone=(), geolocation=(), payment=(), usb=(), interest-cohort=()"
+    Cross-Origin-Opener-Policy "same-origin"
+    Cross-Origin-Resource-Policy "same-origin"
     X-Content-Type-Options "nosniff"
     Referrer-Policy "no-referrer"
     Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self';"
   }
 
+  # HSTS only when TLS was terminated in front of Caddy.
+  @behind_tls header X-Forwarded-Proto https
+  header @behind_tls Strict-Transport-Security "max-age=31536000; includeSubDomains"
+
+  # Tells the SPA which optional deployment features exist. Keep `legacyUi` in sync with the
+  # opt-in /legacy-ui block below.
+  handle /runtime-config.json {
+    header Cache-Control "no-store"
+    header Content-Type "application/json"
+    respond `{"legacyUi":false}`
+  }
+
   handle /v1/* {
+    request_body {
+      max_size 4MB
+    }
+    # Caddy only trusts X-Forwarded-For from `trusted_proxies` (none by default), so a client
+    # cannot spoof its source IP in OpenBao audit logs. Stock Caddy has no rate limiter: add
+    # one (e.g. caddy-ratelimit) for POST/PUT /v1/**/auth/*/login if the proxy is exposed.
     reverse_proxy {$OPENBAO_UPSTREAM:openbao:8200}
   }
 
-  handle_path /legacy-ui/* {
-    rewrite * /ui{uri}
-    reverse_proxy {$OPENBAO_UPSTREAM:openbao:8200}
-  }
+  # OPT-IN escape hatch to OpenBao's built-in UI. Disabled by default because it shares an
+  # origin with Lockplate's session token. To enable: uncomment this block AND set
+  # `"legacyUi":true` in /runtime-config.json above.
+  # handle_path /legacy-ui/* {
+  #   rewrite * /ui{uri}
+  #   reverse_proxy {$OPENBAO_UPSTREAM:openbao:8200}
+  # }
 
   handle {
     root * /srv/lockplate

@@ -1,5 +1,13 @@
+import { seedTargetProblem } from './seed-guard'
+
 const BAO_ADDR = (process.env.OPENBAO_URL ?? 'http://127.0.0.1:8200').replace(/\/$/, '')
 const BAO_TOKEN = process.env.OPENBAO_TOKEN ?? 'dev-root-token'
+
+const seedProblem = seedTargetProblem(BAO_ADDR)
+if (seedProblem) {
+  console.error(seedProblem)
+  process.exit(1)
+}
 
 interface BaoFetchOptions {
   method?: 'GET' | 'POST' | 'PUT' | 'DELETE'
@@ -851,5 +859,3 @@ async function main(): Promise<void> {
 }
 
 await main()
-
-export {}

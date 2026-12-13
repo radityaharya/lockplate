@@ -8,3 +8,6 @@ coverage
 .tanstack/
 playwright-report/
 test-results/
+
+# Production deployment state (deploy.sh): database files, deploy.env, backups, init keys
+/data/

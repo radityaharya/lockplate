@@ -43,7 +43,9 @@ No application backend, no database, and no fork of OpenBao. Lockplate ships sta
 - **Session storage:** Auth tokens live in browser `sessionStorage` (cleared when the tab closes), never `localStorage` or URL query strings. As with any browser SPA, `sessionStorage` does not protect against same-origin XSS.
 - **One-time `/unwrap` links:** Response-wrapping tokens are passed in the URL fragment (`/unwrap#token=...`) and stripped from `window.location` on load so they never reach server or proxy logs.
 - **Proxy logs:** Standard reverse-proxy access logs record request URLs (which include secret mount and key paths, though not secret values or headers). Restrict or disable `/v1/` access logging if path names are sensitive.
-- **Optional `/legacy-ui/` route:** The default [docker/nginx.conf](docker/nginx.conf) proxies `/legacy-ui/` to OpenBao's built-in UI on the same origin as an admin escape hatch. Because it shares an origin with Lockplate, a script flaw in the legacy UI could read Lockplate's `sessionStorage` token. Remove `location /legacy-ui/` (or serve it on a separate origin) if you do not need it.
+- **Opt-in `/legacy-ui/` route:** Off by default (the proxy returns `404`). With `LEGACY_UI=true` it proxies OpenBao's built-in UI on the same origin as an admin escape hatch; because it shares an origin with Lockplate, a script flaw in the legacy UI could read Lockplate's `sessionStorage` token. Leave it off unless you need it.
+- **Credential guessing & spoofing:** Login endpoints (`…/auth/*/login`) are rate-limited per client IP, and a client-supplied `X-Forwarded-For` is never forwarded to OpenBao unless it comes from `TRUSTED_PROXY_CIDR`, so audit-log source IPs can't be forged.
+- **Risky sessions are flagged in-app:** a banner appears when you are signed in with a root-policy token, a well-known default token (e.g. `dev-root-token`), or over plain HTTP on a non-loopback host.
 - **Container hardening & CSP:** Published images run non-root (`nginxinc/nginx-unprivileged:1.27-alpine-slim`, UID `101`, port `8080`, ~23 MB) with self-hosted scripts and fonts (`script-src 'self'`, `frame-ancestors 'none'`, `Referrer-Policy: no-referrer`). `style-src` currently permits `'unsafe-inline'` for runtime positioning styles.
 - **Zero telemetry:** Lockplate makes no outbound network requests to third-party domains.
 
@@ -87,7 +89,56 @@ Generate single-use OpenBao response-wrapping links (`sys/wrapping/wrap`) with c
 
 ---
 
-## Quick Start (Production)
+## One-command production deploy
+
+`./deploy.sh` stands up a single-host production stack: **PostgreSQL** (OpenBao's storage backend),
+**OpenBao**, and **Lockplate**, with every byte of state under `./data` (gitignored).
+
+```bash
+git clone https://github.com/radityaharya/lockplate.git && cd lockplate
+./deploy.sh
+```
+
+It asks a few questions (port, bind address, whether you are behind a proxy, image source, legacy
+UI), then:
+
+- generates a random database password and writes the OpenBao config (PostgreSQL storage, audit log
+  to container stdout, no UI unless you opted in);
+- starts the stack on an internal network: only Lockplate publishes a port (loopback by default);
+  PostgreSQL and OpenBao have none and no outbound access; containers are non-root-friendly,
+  read-only where possible, with capabilities dropped;
+- initialises OpenBao and shows the unseal keys and root token **once**;
+- optionally enables KV v2 at `secret/`, creates an admin user with a revocable policy, and revokes
+  the root token.
+
+| Command              | What it does                                                                     |
+| -------------------- | -------------------------------------------------------------------------------- |
+| `./deploy.sh`        | Setup, or re-apply the saved settings (safe to re-run)                           |
+| `./deploy.sh unseal` | Unseal OpenBao. Required after **every** restart or reboot                       |
+| `./deploy.sh backup` | `pg_dump` to `data/backups/` (keep it away from the unseal keys)                 |
+| `./deploy.sh status` | Container health and seal state                                                  |
+| `./deploy.sh down`   | Stop the stack; data is kept                                                     |
+| `./deploy.sh --yes`  | No prompts: defaults, overridable via env (`PUBLIC_PORT=9000 ./deploy.sh --yes`) |
+
+`DATA_DIR=/srv/lockplate ./deploy.sh` moves the state elsewhere. With no admin user configured,
+`--yes` leaves the root token in `data/openbao-init.txt` (0600): move it somewhere safe and delete
+the file.
+
+> [!IMPORTANT]
+> OpenBao uses manual (Shamir) unsealing, so it is sealed after every restart until someone runs
+> `./deploy.sh unseal`. Lockplate shows "Sealed" on the sign-in page meanwhile. Serve the published
+> port over **HTTPS** (put your own reverse proxy or load balancer in front); the internal
+> Lockplate ↔ OpenBao hop is plain HTTP on a private Docker network.
+
+The stack definition is [docker/compose.prod.yml](docker/compose.prod.yml) if you want to read or
+adapt it; `deploy.sh` only writes the env file and OpenBao config it consumes. To restore a backup
+into a fresh database: `docker compose … exec -T postgres pg_restore -U openbao -d openbao --clean --if-exists < data/backups/<file>.dump`.
+
+---
+
+## Quick Start (Production, Lockplate only)
+
+Already run OpenBao? Run just the Lockplate image against it:
 
 Multi-arch images (`linux/amd64`, `linux/arm64`) are published to GHCR on pushes to `main` and on `v*.*.*` release tags.
 
@@ -98,17 +149,42 @@ Multi-arch images (`linux/amd64`, `linux/arm64`) are published to GHCR on pushes
 docker run -d \
   --name lockplate \
   -p 8080:8080 \
+  --read-only --tmpfs /tmp:mode=1777 --tmpfs /etc/nginx/conf.d:mode=1777 \
+  --cap-drop ALL --security-opt no-new-privileges \
   -e OPENBAO_UPSTREAM=http://openbao:8200 \
   ghcr.io/radityaharya/lockplate:latest
 ```
 
-| Environment Variable | Default               | Purpose                                                                      |
-| -------------------- | --------------------- | ---------------------------------------------------------------------------- |
-| `OPENBAO_UPSTREAM`   | `http://openbao:8200` | Upstream OpenBao base URL proxied at `/v1/*` (supports HTTPS with SNI)       |
-| `NGINX_RESOLVER`     | `127.0.0.11`          | DNS resolver for dynamic upstream lookup (Docker/Swarm default `127.0.0.11`) |
+The `--read-only` / `--cap-drop` flags are optional but supported: the runtime only writes to `/tmp`
+and the rendered `/etc/nginx/conf.d`.
+
+| Environment Variable | Default               | Purpose                                                                                 |
+| -------------------- | --------------------- | --------------------------------------------------------------------------------------- |
+| `OPENBAO_UPSTREAM`   | `http://openbao:8200` | Upstream OpenBao base URL proxied at `/v1/*` (supports HTTPS with SNI)                  |
+| `NGINX_RESOLVER`     | `127.0.0.11`          | DNS resolver for dynamic upstream lookup (Docker/Swarm default `127.0.0.11`)            |
+| `LEGACY_UI`          | `false`               | `true` exposes OpenBao's built-in UI at `/legacy-ui/` (same origin; see Security Model) |
+| `LOGIN_RATE_LIMIT`   | `30r/m`               | Login attempts per client IP before `429` (burst of 10 allowed)                         |
+| `TRUSTED_PROXY_CIDR` | `127.0.0.1`           | CIDR of the load balancer whose `X-Forwarded-For` is trusted for client IPs             |
 
 - **Docker Swarm:** Ready-to-deploy stack file in [docker/docker-stack.yml](docker/docker-stack.yml) (2 replicas, `start-first` rolling updates, `64M` memory cap, `/healthz` healthcheck).
 - **Custom Reverse Proxy:** Serve the compiled `dist/` bundle directly with [docker/nginx.conf](docker/nginx.conf) or [docker/Caddyfile](docker/Caddyfile).
+
+### Production hardening checklist
+
+- **Never run `-dev` mode.** [docker/docker-compose.yml](docker/docker-compose.yml) is a development
+  fixture (in-memory storage, auto-unseal, the well-known token `dev-root-token`, a known Postgres
+  password). Use a real OpenBao: TLS listener, persistent storage (e.g. Raft), an enabled audit
+  device, and a documented unseal/auto-unseal setup.
+- **Retire the root token.** Use the initial root token only to bootstrap, create scoped policies and
+  identities, then revoke it (`bao token revoke -self`). Lockplate warns while you are signed in with one.
+- **Never run the demo seed against a real cluster.** `docker/seed.ts` creates well-known users
+  (`admin` / `openbao-admin`, `engineer` / `openbao-dev`) and refuses non-loopback targets.
+- **Terminate TLS in front of Lockplate** and forward `X-Forwarded-Proto: https` (enables HSTS).
+  Set `TRUSTED_PROXY_CIDR` to your load balancer so rate limits and audit logs see real client IPs.
+- **Keep `LEGACY_UI` off** unless you need the escape hatch.
+- **Pin the image** to an exact tag or digest, run it read-only with capabilities dropped (see the
+  `docker run` example and [docker/docker-stack.yml](docker/docker-stack.yml)), and keep OpenBao
+  reachable only from the proxy's network.
 
 ### Verify Image Provenance
 
@@ -198,7 +274,7 @@ bun install
 bun dev
 ```
 
-`bun dev` starts OpenBao `2.7.3` + PostgreSQL 17 in Docker, seeds realistic demo apps, shared bundles, policies, Transit keys, PKI roles, and Database roles when OpenBao is empty, and launches Vite at `http://localhost:5173`. Sign in with `dev-root-token` (or userpass `admin` / `openbao-admin`, `engineer` / `openbao-dev`).
+`bun dev` starts OpenBao `2.7.3` + PostgreSQL 17 in Docker, seeds realistic demo apps, shared bundles, policies, Transit keys, PKI roles, and Database roles when OpenBao is empty, and launches Vite at `http://localhost:5173`. Sign in with `dev-root-token` (or userpass `admin` / `openbao-admin`, `engineer` / `openbao-dev`). These credentials are well known, so the dev stack only listens on `127.0.0.1` and the seed refuses non-local targets.
 
 | Command                    | What it does                                                                           |
 | -------------------------- | -------------------------------------------------------------------------------------- |

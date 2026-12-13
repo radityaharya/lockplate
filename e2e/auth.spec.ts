@@ -53,6 +53,8 @@ test.describe('Authentication & RBAC guardrails', () => {
 
     await loginWithUserpass(page, 'engineer', 'openbao-dev')
     await expect(page.getByRole('button', { name: 'Account menu' })).toContainText('engineer')
+    // A scoped identity over loopback has nothing to warn about.
+    await expect(page.locator('[data-risk]')).toHaveCount(0)
 
     // Access -> Policies should surface permission-denied guardrail for developer-standard
     await page.goto('/access?tab=policies')
@@ -74,5 +76,54 @@ test.describe('Authentication & RBAC guardrails', () => {
     await expect(page.getByText('payments-api').first()).toBeVisible()
 
     assertNoErrors()
+  })
+
+  test('warns about root and well-known tokens, and lets the warning be dismissed', async ({
+    page,
+  }) => {
+    const assertNoErrors = trackPageErrors(page)
+
+    await loginWithToken(page, 'dev-root-token')
+
+    const defaultToken = page.locator('[data-risk="default-token"]')
+    const rootToken = page.locator('[data-risk="root-token"]')
+    await expect(defaultToken).toContainText('well-known default token')
+    await expect(rootToken).toContainText('root token')
+
+    await defaultToken.getByRole('button', { name: /Dismiss/ }).click()
+    await expect(defaultToken).toHaveCount(0)
+    await expect(rootToken).toBeVisible()
+
+    assertNoErrors()
+  })
+
+  test('hides the OpenBao legacy UI link unless the deployment opts in', async ({ page }) => {
+    const configLoaded = page.waitForResponse('**/runtime-config.json')
+    await page.goto('/login')
+    await configLoaded
+    await expect(page.getByRole('link', { name: 'Unwrap share link' })).toBeVisible()
+    await expect(page.getByRole('link', { name: /legacy ui/i })).toHaveCount(0)
+  })
+})
+
+// Only meaningful against the production nginx container (E2E_BASE_URL); `vite preview`
+// has no proxy rules to assert on.
+test.describe('Production proxy hardening', () => {
+  test.skip(!process.env.E2E_BASE_URL, 'requires the production container')
+
+  test('serves security headers and a closed legacy UI by default', async ({ request }) => {
+    const home = await request.get('/')
+    expect(home.headers()['permissions-policy']).toContain('camera=()')
+    expect(home.headers()['cross-origin-opener-policy']).toBe('same-origin')
+    expect(home.headers()['x-frame-options']).toBe('DENY')
+
+    const tls = await request.get('/', { headers: { 'X-Forwarded-Proto': 'https' } })
+    expect(tls.headers()['strict-transport-security']).toContain('max-age=')
+
+    expect((await request.get('/legacy-ui/')).status()).toBe(404)
+
+    const config = await request.get('/runtime-config.json')
+    expect(config.headers()['cache-control']).toBe('no-store')
+    expect(await config.json()).toEqual({ legacyUi: false })
   })
 })

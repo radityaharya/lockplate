@@ -106,8 +106,14 @@ jobs:
 
       - name: Start production Nginx UI container
         run: |
+          # Same lockdown as the documented production/Swarm runtime.
           docker run -d --name openbao-ui-e2e \
             --network docker_default \
+            --read-only \
+            --tmpfs /tmp:mode=1777 \
+            --tmpfs /etc/nginx/conf.d:mode=1777 \
+            --cap-drop ALL \
+            --security-opt no-new-privileges \
             -p 8080:8080 \
             -e OPENBAO_UPSTREAM=http://openbao:8200 \
             -e NGINX_RESOLVER=127.0.0.11 \
@@ -129,6 +135,22 @@ jobs:
         env:
           E2E_BASE_URL: http://127.0.0.1:8080
         run: ./node_modules/.bin/playwright test
+
+      # Runs after the browser suite: it deliberately drains the login rate-limit bucket,
+      # which the parallel browser specs share.
+      - name: Verify login rate limiting
+        run: |
+          limited=0
+          for i in $(seq 1 40); do
+            code=$(curl -s -o /dev/null -w '%{http_code}' -X POST \
+              -H 'Content-Type: application/json' -d '{"password":"wrong"}' \
+              http://127.0.0.1:8080/v1/auth/userpass/login/nobody)
+            [ "$code" = "429" ] && limited=$((limited + 1))
+          done
+          echo "throttled $limited of 40 login attempts"
+          [ "$limited" -gt 0 ]
+          # Non-login API traffic must never be throttled by the login limiter.
+          [ "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/v1/sys/health)" != "429" ]
 
       - name: Upload Playwright report on failure
         if: failure()

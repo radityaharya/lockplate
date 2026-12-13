@@ -23,3 +23,6 @@ docker/docker-stack.yml
 docker/Caddyfile
 **/*.test.ts
 **/*.test.tsx
+data
+deploy.sh
+docker/compose.prod.yml

@@ -39,6 +39,7 @@ import {
   useOpenBaoClient,
 } from '@/features/auth/auth-store'
 import { baoQueries } from '@/lib/openbao/queries'
+import { useRuntimeConfig } from '@/lib/runtime-config'
 import type { TokenSelf } from '@/lib/openbao/schemas'
 import { cn } from '@/lib/utils'
 import { NavButton, TokenTtl } from './sidebar-nav'
@@ -73,6 +74,7 @@ export function SidebarFooter({
   const navigate = useNavigate()
   const { theme, toggleTheme } = useTheme()
   const healthQuery = useQuery(baoQueries.health(client))
+  const { legacyUi } = useRuntimeConfig()
 
   const [namespaceDialogOpen, setNamespaceDialogOpen] = useState(false)
   const [namespaceDraft, setNamespaceDraft] = useState(session?.namespace ?? '')
@@ -165,12 +167,14 @@ export function SidebarFooter({
               {theme === 'dark' ? <Sun /> : <Moon />}
               {theme === 'dark' ? 'Light theme' : 'Dark theme'}
             </DropdownMenuItem>
-            <DropdownMenuItem
-              onClick={() => window.open('/legacy-ui/', '_blank', 'noopener,noreferrer')}
-            >
-              <ExternalLink />
-              OpenBao legacy UI
-            </DropdownMenuItem>
+            {legacyUi ? (
+              <DropdownMenuItem
+                onClick={() => window.open('/legacy-ui/', '_blank', 'noopener,noreferrer')}
+              >
+                <ExternalLink />
+                OpenBao legacy UI
+              </DropdownMenuItem>
+            ) : null}
             <DropdownMenuSeparator />
             <div className="px-2 py-1.5 text-xs text-fg-subtle">
               <div className="flex items-center justify-between">

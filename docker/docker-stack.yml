@@ -1,10 +1,35 @@
 services:
   lockplate:
-    # Pin a release tag (e.g. v0.1.0) or image digest in production.
-    image: ghcr.io/radityaharya/lockplate:latest
+    # `0.2` follows patch releases of the 0.2 line only; pin an exact tag or image digest
+    # for stricter reproducibility. Minor/major upgrades are deliberate (read the changelog).
+    image: ghcr.io/radityaharya/lockplate:0.2
     environment:
       OPENBAO_UPSTREAM: http://openbao:8200
       NGINX_RESOLVER: 127.0.0.11
+      # Opt in to the same-origin OpenBao legacy UI (shares an origin with the session token).
+      LEGACY_UI: 'false'
+      # Login attempts per client IP (POST/PUT .../auth/*/login). Raise it if every user
+      # appears to come from one load-balancer address, or set TRUSTED_PROXY_CIDR (below).
+      LOGIN_RATE_LIMIT: 30r/m
+      # CIDR of the load balancer in front of Lockplate whose X-Forwarded-For is trusted.
+      # Leave the default if clients reach Lockplate directly. Note: Swarm's ingress routing
+      # mesh masks client IPs; use `mode: host` publishing or a proxy that sets the header.
+      TRUSTED_PROXY_CIDR: 127.0.0.1
+    # Immutable, unprivileged runtime: nginx only needs /tmp and the rendered conf.d writable.
+    read_only: true
+    cap_drop:
+      - ALL
+    volumes:
+      - type: tmpfs
+        target: /tmp
+        tmpfs:
+          mode: 1777
+          size: 16777216
+      - type: tmpfs
+        target: /etc/nginx/conf.d
+        tmpfs:
+          mode: 1777
+          size: 1048576
     ports:
       - target: 8080
         published: 8080

@@ -14,6 +14,7 @@ import {
 import { OidcLoginForm, TokenLoginForm } from '@/features/auth/login-forms/token-oidc-forms'
 import { OpenBaoClient } from '@/lib/openbao/client'
 import { baoQueries } from '@/lib/openbao/queries'
+import { useRuntimeConfig } from '@/lib/runtime-config'
 import { cn } from '@/lib/utils'
 
 const loginSearchSchema = z.object({
@@ -39,6 +40,7 @@ function LoginPage() {
 
   const anonClient = useMemo(() => new OpenBaoClient(), [])
   const healthQuery = useQuery(baoQueries.health(anonClient))
+  const { legacyUi } = useRuntimeConfig()
 
   const health = healthQuery.data
   const serverLabel = healthQuery.isPending
@@ -148,14 +150,18 @@ function LoginPage() {
             <Link to="/unwrap" className="hover:text-fg-muted">
               Unwrap share link
             </Link>
-            <span aria-hidden>·</span>
-            <a
-              href="/legacy-ui/"
-              className="inline-flex items-center gap-1 outline-none hover:text-fg-muted focus-visible:ring-2 focus-visible:ring-accent/40"
-            >
-              Open legacy UI
-              <ExternalLink className="size-3.5" />
-            </a>
+            {legacyUi ? (
+              <>
+                <span aria-hidden>·</span>
+                <a
+                  href="/legacy-ui/"
+                  className="inline-flex items-center gap-1 outline-none hover:text-fg-muted focus-visible:ring-2 focus-visible:ring-accent/40"
+                >
+                  Open legacy UI
+                  <ExternalLink className="size-3.5" />
+                </a>
+              </>
+            ) : null}
           </div>
           <p className="text-[11px] text-fg-subtle/80">
             Independent UI for OpenBao. Not affiliated with or endorsed by the OpenBao project.

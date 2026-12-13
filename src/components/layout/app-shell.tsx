@@ -11,6 +11,7 @@ import { cn } from '@/lib/utils'
 import { BrandMark } from './brand-mark'
 import { CommandPalette } from './command-palette'
 import { NewApplicationDialog } from './new-application-dialog'
+import { SessionRiskBanner } from './session-risk-banner'
 import { SidebarFooter } from './sidebar-footer'
 import { SidebarNav } from './sidebar-nav'
 
@@ -241,6 +242,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             <Search />
           </Button>
         </div>
+
+        <SessionRiskBanner tokenInfo={tokenInfo} />
 
         <main className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto bg-canvas">
           {children}

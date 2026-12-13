@@ -24,7 +24,8 @@ Design constraints that must not be broken:
 | `src/features/`     | One folder per screen (kv-matrix, kv-browser, engines, access, auth…)  |
 | `src/lib/openbao/`  | Typed client, queries, schemas, metadata helpers                       |
 | `src/components/`   | App shell, layout primitives, Base UI wrappers                         |
-| `docker/`           | nginx/Caddy configs, Compose stack, Swarm stack, demo seed             |
+| `docker/`           | nginx/Caddy configs, dev + prod Compose, Swarm stack, demo seed        |
+| `deploy.sh`         | Interactive single-host production deploy (see README)                 |
 | `e2e/`              | Playwright specs against a live OpenBao                                |
 | `scripts/`          | `dev.ts` (local stack), `release.ts` (release tooling)                 |
 | `docs/RELEASING.md` | Release policy and runbook — the authority for anything release-shaped |

@@ -1,0 +1,102 @@
+# Single-node production stack: PostgreSQL (OpenBao storage) + OpenBao + Lockplate.
+#
+# Do not run this by hand: `./deploy.sh` writes the env file and OpenBao config this file
+# expects, initialises OpenBao, and manages unsealing and backups.
+#
+#   - Only Lockplate is reachable from outside (one published port). Put TLS in front of it.
+#   - PostgreSQL and OpenBao live on an `internal` network: no published ports, no egress.
+#   - All persistent state is under ${DATA_DIR} (gitignored): ./data/postgres is the database.
+name: lockplate
+
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: 10m
+    max-file: '5'
+
+services:
+  postgres:
+    image: ${POSTGRES_IMAGE:-postgres:17-alpine}
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: openbao
+      POSTGRES_DB: openbao
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?run ./deploy.sh to generate deploy.env}
+      POSTGRES_INITDB_ARGS: --data-checksums
+    volumes:
+      - ${DATA_DIR:?run ./deploy.sh to generate deploy.env}/postgres:/var/lib/postgresql/data
+    networks: [backend]
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U openbao -d openbao']
+      interval: 5s
+      timeout: 3s
+      retries: 20
+      start_period: 5s
+    security_opt: ['no-new-privileges:true']
+    cap_drop: [ALL]
+    # The entrypoint chowns the data directory, then drops to the postgres user.
+    cap_add: [CHOWN, DAC_OVERRIDE, FOWNER, SETGID, SETUID]
+    logging: *logging
+
+  openbao:
+    image: ${OPENBAO_IMAGE:-ghcr.io/openbao/openbao:2.7.3}
+    restart: unless-stopped
+    command: ['server']
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      # The image already runs as the unprivileged `openbao` user; skip its chown step.
+      SKIP_CHOWN: '1'
+      BAO_ADDR: http://127.0.0.1:8200
+      # Kept out of openbao.hcl so the config file holds no secrets.
+      BAO_PG_CONNECTION_URL: postgres://openbao:${POSTGRES_PASSWORD}@postgres:5432/openbao?sslmode=disable
+    volumes:
+      - ${DATA_DIR}/openbao/config:/openbao/config:ro
+    networks: [backend]
+    healthcheck:
+      # Healthy means "the API answers", including while sealed or uninitialised.
+      test:
+        - CMD-SHELL
+        - wget -qO- 'http://127.0.0.1:8200/v1/sys/health?sealedcode=200&uninitcode=200&standbyok=true' >/dev/null
+      interval: 5s
+      timeout: 3s
+      retries: 20
+      start_period: 5s
+    read_only: true
+    tmpfs: ['/tmp']
+    security_opt: ['no-new-privileges:true']
+    cap_drop: [ALL]
+    cap_add: [IPC_LOCK]
+    logging: *logging
+
+  lockplate:
+    image: ${LOCKPLATE_IMAGE:-ghcr.io/radityaharya/lockplate:latest}
+    build:
+      context: ..
+    restart: unless-stopped
+    depends_on:
+      openbao:
+        condition: service_healthy
+    environment:
+      OPENBAO_UPSTREAM: http://openbao:8200
+      NGINX_RESOLVER: 127.0.0.11
+      LEGACY_UI: ${LEGACY_UI:-false}
+      LOGIN_RATE_LIMIT: ${LOGIN_RATE_LIMIT:-30r/m}
+      TRUSTED_PROXY_CIDR: ${TRUSTED_PROXY_CIDR:-127.0.0.1}
+    ports:
+      - '${BIND_ADDRESS:-127.0.0.1}:${PUBLIC_PORT:-8080}:8080'
+    networks: [edge, backend]
+    read_only: true
+    tmpfs:
+      - /tmp:mode=1777
+      - /etc/nginx/conf.d:mode=1777
+    security_opt: ['no-new-privileges:true']
+    cap_drop: [ALL]
+    logging: *logging
+
+networks:
+  # No published ports and no outbound traffic: only the services on it can talk to each other.
+  backend:
+    internal: true
+  edge: {}

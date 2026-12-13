@@ -26,6 +26,7 @@ Design constraints that must not be broken:
 | `src/components/`   | App shell, layout primitives, Base UI wrappers                         |
 | `docker/`           | nginx/Caddy configs, dev + prod Compose, Swarm stack, demo seed        |
 | `deploy.sh`         | Interactive single-host production deploy (see README)                 |
+| `install.sh`        | `curl \| bash` bootstrap: clones the latest release, runs `deploy.sh`  |
 | `e2e/`              | Playwright specs against a live OpenBao                                |
 | `scripts/`          | `dev.ts` (local stack), `release.ts` (release tooling)                 |
 | `docs/RELEASING.md` | Release policy and runbook — the authority for anything release-shaped |

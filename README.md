@@ -95,6 +95,16 @@ Generate single-use OpenBao response-wrapping links (`sys/wrapping/wrap`) with c
 **OpenBao**, and **Lockplate**, with every byte of state under `./data` (gitignored).
 
 ```bash
+curl -fsSL https://raw.githubusercontent.com/radityaharya/lockplate/main/install.sh | bash
+```
+
+[`install.sh`](install.sh) clones the latest release into `./lockplate` and starts `./deploy.sh`. The
+setup questions are read from your terminal, so the pipe is safe. Add `-s -- --yes` after `bash` for
+a prompt-free run, set `LOCKPLATE_DIR` / `LOCKPLATE_REF` to choose where and which tag, or pin the
+installer itself by replacing `main` in the URL with a release tag. Prefer to read it first? It is
+short, and the manual route is the same thing:
+
+```bash
 git clone https://github.com/radityaharya/lockplate.git && cd lockplate
 ./deploy.sh
 ```

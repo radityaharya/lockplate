@@ -8,6 +8,13 @@ documented in [docs/RELEASING.md](docs/RELEASING.md).
 
 ## [Unreleased]
 
+### Added
+
+- **One-line install.** `curl -fsSL https://raw.githubusercontent.com/radityaharya/lockplate/main/install.sh | bash`
+  clones the latest release and runs the interactive `./deploy.sh` (questions are read from the
+  terminal, so piping is safe). `--yes`, `LOCKPLATE_DIR`, and `LOCKPLATE_REF` are supported; see the
+  README section "One-command production deploy".
+
 ## [0.3.0] - 2026-12-13
 
 ### Security

@@ -25,4 +25,5 @@ docker/Caddyfile
 **/*.test.tsx
 data
 deploy.sh
+install.sh
 docker/compose.prod.yml

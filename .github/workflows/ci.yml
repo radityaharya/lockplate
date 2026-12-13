@@ -53,7 +53,7 @@ jobs:
         run: bun test src/lib/env-parser.test.ts src/lib/openbao/metadata.test.ts src/lib/openbao/schemas.test.ts src/features/kv-matrix/matrix-builder.test.ts src/features/kv-matrix/matrix-tools.test.ts docker/seed-guard.test.ts src/lib/runtime-config.test.ts src/features/auth/session-risk.test.ts
 
       - name: Lint deploy script
-        run: shellcheck --external-sources deploy.sh
+        run: shellcheck --external-sources deploy.sh install.sh
 
       - name: Validate production compose file
         run: DATA_DIR=/tmp/lockplate-data POSTGRES_PASSWORD=ci docker compose -f docker/compose.prod.yml config --quiet

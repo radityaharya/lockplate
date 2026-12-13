@@ -29,7 +29,7 @@ documented in [docs/RELEASING.md](docs/RELEASING.md).
   `LOCKPLATE_ALLOW_REMOTE_SEED=1` for a throwaway instance only.
 - The dev `docker/docker-compose.yml` binds OpenBao (`8200`) and Postgres (`5439`) to `127.0.0.1`
   and is labelled development-only. `docker/docker-stack.yml` now runs the container read-only
-  with all capabilities dropped and pins the `0.2` release line instead of `:latest`.
+  with all capabilities dropped and pins the `0.3` release line instead of `:latest`.
 
 ### Added
 

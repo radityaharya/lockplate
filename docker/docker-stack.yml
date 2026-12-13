@@ -2,7 +2,7 @@ services:
   lockplate:
     # `0.2` follows patch releases of the 0.2 line only; pin an exact tag or image digest
     # for stricter reproducibility. Minor/major upgrades are deliberate (read the changelog).
-    image: ghcr.io/radityaharya/lockplate:0.2
+    image: ghcr.io/radityaharya/lockplate:0.3
     environment:
       OPENBAO_UPSTREAM: http://openbao:8200
       NGINX_RESOLVER: 127.0.0.11

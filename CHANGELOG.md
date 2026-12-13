@@ -8,6 +8,8 @@ documented in [docs/RELEASING.md](docs/RELEASING.md).
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-13
+
 ### Security
 
 - **The OpenBao legacy UI (`/legacy-ui/`) is now opt-in.** It shares an origin with Lockplate's
@@ -124,7 +126,8 @@ so stock upstream OpenBao stays untouched.
   (also run against the production nginx container), and an OpenBao `2.2` / `2.5` / `latest`
   compatibility matrix on a weekly schedule.
 
-[Unreleased]: https://github.com/radityaharya/lockplate/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/radityaharya/lockplate/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/radityaharya/lockplate/releases/tag/v0.3.0
 [0.2.0]: https://github.com/radityaharya/lockplate/releases/tag/v0.2.0
 [0.1.1]: https://github.com/radityaharya/lockplate/releases/tag/v0.1.1
 [0.1.0]: https://github.com/radityaharya/lockplate/releases/tag/v0.1.0
